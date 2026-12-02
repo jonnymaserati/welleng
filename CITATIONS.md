@@ -56,10 +56,22 @@ If your work relies on a specific method, please **also** cite the relevant pape
   *Survey Resolution — Not Survey Frequency or Model Order — Bounds
   Trajectory-Derived Fidelity: a worked, self-correcting note.* Zenodo.
   [doi:10.5281/zenodo.21906319](https://doi.org/10.5281/zenodo.21906319)
+- **Overlapping-survey combination and forward-carry** — Corcutt, J. (2026).
+  *Combining and Forward-Carrying Overlapping Wellbore Surveys: An Open
+  Implementation Demonstrated on Public Volve Data.* Zenodo.
+  [doi:10.5281/zenodo.22080773](https://doi.org/10.5281/zenodo.22080773)
 - **Exact continuous interior covariance** — Corcutt, J. (2026).
   *An Exact Continuous Interior Ellipse of Uncertainty for Minimum-Curvature
   Wellbore Surveys.* Zenodo.
   [doi:10.5281/zenodo.22232546](https://doi.org/10.5281/zenodo.22232546)
+- **Minimum-curvature position sensitivities** — Corcutt, J. (2026).
+  *Minimum-Curvature Position Sensitivities for the Wellbore Survey Error
+  Model.* Zenodo.
+  [doi:10.5281/zenodo.24721741](https://doi.org/10.5281/zenodo.24721741)
+- **Relative position uncertainty at a side-track** — Corcutt, J. (2026).
+  *Relative Position Uncertainty at a Wellbore Side-Track: Correlation,
+  Kick-Off Depth and Covariance.* Zenodo.
+  [doi:10.5281/zenodo.24721737](https://doi.org/10.5281/zenodo.24721737)
 
 ## Built on — software dependencies
 
