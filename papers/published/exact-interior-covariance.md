@@ -16,7 +16,14 @@ header-includes: |
   \emergencystretch=3em
 ---
 
-**Version 1.0 — 2026-09-01** · DOI: [10.5281/zenodo.22232546](https://doi.org/10.5281/zenodo.22232546) · companion to *Combining and Forward-Carrying Overlapping Wellbore Surveys* (concept DOI [10.5281/zenodo.22080773](https://doi.org/10.5281/zenodo.22080773)).
+**Version 1.1 — 2026-12-01** · concept DOI: [10.5281/zenodo.22232546](https://doi.org/10.5281/zenodo.22232546) · companion to *Combining and Forward-Carrying Overlapping Wellbore Surveys* (concept DOI [10.5281/zenodo.22080773](https://doi.org/10.5281/zenodo.22080773)).
+
+*Version 1.1 corrects two statements of version 1.0.* The partial-leg step of equation (2) is the error model's
+balanced-tangential step, not the minimum-curvature one. The interior covariance is therefore exact on the error
+model's own basis rather than as the covariance of the realized minimum-curvature arc, and its rate of change along
+the wellbore jumps at each station, so a separation-factor constraint built on it is continuous but not first-order
+smooth across stations. Section 2 (*Basis*) states both and the minimum-curvature form that removes them; Section 3
+(*Smoothness*) replaces the version 1.0 paragraph. Nothing else is changed.
 
 ## Abstract
 
@@ -35,9 +42,10 @@ depth through the **partial-leg propagation Jacobian**, giving the covariance as
 a closed-form function of arc position that is exact at the survey stations and
 continuous between them. The construction is validated against an
 interpolated-position Monte-Carlo reference to about 0.2%. It removes the
-interpolation error at any interior point, and — because it is continuous in
-measured depth — it makes a separation-factor constraint first-order smooth
-along the trajectory, which benefits gradient-based well planning. An open, reproducible implementation
+interpolation error at any interior point and is continuous in measured depth. Its partial-leg step is the error
+model's balanced-tangential one, so the covariance is exact on that basis, and its rate of change jumps at each
+station; taken on the minimum-curvature basis, the interior covariance of a systematic source is smooth through the
+stations (version 1.1 corrects version 1.0 on both points). An open, reproducible implementation
 is provided in welleng.
 
 ## 1. Introduction
@@ -190,7 +198,23 @@ any quantity derived from it such as a separation factor, is continuous in
 measured depth. Unlike interpolation of the assembled covariance, $\mathbf{C}(f)$
 propagates the error *sources* to the interior point; unlike a statistical
 interpolation-uncertainty term (Section 4), it is the exact covariance of the
-*resolved* arc.
+*resolved* arc on the error model's basis (see *Basis*, below).
+
+**Basis (added in version 1.1).** Equation (2) is the balanced-tangential partial step: its columns are the
+derivatives of $\tfrac{L_q}{2}(\mathbf{u}_i+\mathbf{u}_q)$, the step the ISCWSA model uses for its station
+covariance (Williamson, 2000), which is why (7) holds against that model's $\boldsymbol{\Sigma}$. It is not the
+derivative of the minimum-curvature displacement over the partial leg, which carries the ratio factor
+$F(\beta_q)=\tan(\beta_q/2)/(\beta_q/2)$ of the partial dogleg $\beta_q$ and one further term along the chord
+(Corcutt, 2026, *Minimum-Curvature Position Sensitivities*, Section 2.3). Two consequences follow. First,
+$\mathbf{C}(f)$ is continuous, but its rate of change along the wellbore is not: at a station it takes the slope
+of the leg on either side, and for a systematic inclination error on a build from vertical the relative change of slope
+of the variance is $\beta^2/4$ to within 2.5 %, with $\beta$ the leg's dogleg (same paper, Section 2.6). Second, the covariance is
+exact on the error model's basis, not as the covariance of the realized minimum-curvature arc, from which it
+differs at first order in the dogleg, most near vertical and near horizontal (same paper). Taking the interior
+point on the arc, its displacement by minimum curvature over the partial leg and the minimum-curvature
+sensitivities at the stations removes both: the covariance of a systematic source then has a continuous rate of
+change through every station (same paper, Section 2.6 and Figure 2). Sources random from station to station keep
+a kink at the stations on either basis, a property of the error model.
 
 ![**Figure 1.** The interior covariance $\mathbf{C}(f)$ is a *continuous*
 ellipse-of-uncertainty surface along the leg — exact at the survey stations
@@ -239,7 +263,9 @@ the sample size grows.
 
 On a deviated leg (inclination 45→60°, interior point $f=0.5$) the exact
 covariance and the Monte-Carlo estimate coincide (Figure 2a): at $N=10^6$ the
-relative difference is 0.09%.
+relative difference is 0.09%. (Version 1.1: the oracle reconstructs the minimum-curvature arc while equation (2)
+is the balanced-tangential step. On this mid-inclination leg the difference between the two bases is within the
+sampling error shown; it is not zero, and it is first order where the bases differ most; see Section 2, *Basis*.)
 
 It should be said plainly that the analytical form is a closed-form evaluation at
 constant cost per query — a single sub-millisecond call, independent of any sample
@@ -296,13 +322,15 @@ convexity), the sign of the separation-factor error follows the approach
 geometry — over-stated on a build approach, under-stated on a near-direct
 crossing. The exact form is correct in every case.
 
-**Smoothness:** because the covariance is continuous in measured depth, a
-separation-factor constraint built on it is first-order smooth along the
-trajectory. Minimum curvature is $C^1$ and curvature still jumps at stations, so
-the smoothness is of the constraint *gradient*, not higher; but station-wise
-interpolation makes the constraint non-smooth *at the stations*, and those kinks
-degrade the convergence of the quasi-Newton and SQP solvers used in gradient-based
-well planning. The exact continuous covariance removes them.
+**Smoothness (corrected in version 1.1):** version 1.0 stated that a separation-factor constraint built on this
+covariance is first-order smooth along the trajectory. With the balanced-tangential step of equation (2) it is
+not: the covariance is continuous, but its rate of change jumps at each station (Section 2, *Basis*), so the
+constraint's gradient jumps there too. Station-wise interpolation of the covariance also leaves the constraint
+non-smooth *at the stations*, and such kinks degrade the convergence of the quasi-Newton and SQP solvers used in
+gradient-based well planning. On the minimum-curvature basis the covariance of a systematic source has a
+continuous rate of change through the stations; terms random from station to station still kink there on either
+basis, so the whole constraint is first-order smooth only as far as those terms are small. Minimum curvature is
+$C^1$ and curvature still jumps at stations, so the smoothness is of the constraint *gradient*, not higher.
 
 ## 4. Relation to prior work
 
@@ -344,7 +372,7 @@ openness and validation, not new machinery.
 The exact interior covariance is implemented in welleng as
 `cov_nev_at(md)` on `welleng.error.ErrorModel`: a single call returns the
 $3\times3$ NEV covariance at any measured depth, exact at the stations and
-continuous between. Its regression gates are station-exactness (equation 7, which needs no
+continuous between; it takes the balanced-tangential step of equation (2) (Section 2, *Basis*). Its regression gates are station-exactness (equation 7, which needs no
 oracle) and parity against the analytical exact reference, itself validated
 against the Monte-Carlo simulation of Section 3. As with the survey-combination
 work, the implementation is open and reproducible, so a claimed interior
@@ -399,13 +427,14 @@ The ISCWSA/OWSG model defines the position covariance at survey stations; the
 covariance *between* stations has been supplied by interpolation or by a
 statistical uncertainty term, neither of which is the exact covariance of the
 resolved trajectory. Propagating the standard error sources onto the
-minimum-curvature arc through the partial-leg Jacobian gives that exact
-covariance in closed form — continuous in measured depth, exact at the stations,
+minimum-curvature arc through the partial-leg Jacobian gives that
+covariance in closed form — continuous in measured depth, exact at the stations on the error model's basis,
 and validated against a Monte-Carlo oracle. It removes the interpolation error at
 any interior point — negligible at standard survey density but material on coarse
-or high-dogleg surveys, and of a sign set by the approach geometry — and makes
-anti-collision constraints smooth for automated planning, and it is provided as
-an open, validated reference implementation.
+or high-dogleg surveys, and of a sign set by the approach geometry — and it is provided as
+an open, validated reference implementation. With the balanced-tangential step its rate of change jumps at the
+stations; on the minimum-curvature basis the covariance of a systematic source is smooth through them (Section 2,
+*Basis*).
 
 \newpage
 
@@ -430,6 +459,9 @@ an open, validated reference implementation.
   Implementation Demonstrated on Public Volve Data. Zenodo. DOI:
   [10.5281/zenodo.22080773](https://doi.org/10.5281/zenodo.22080773).
   [companion paper — the combination and forward-carry the interior covariance feeds.]
+- Corcutt, J. (2026). Minimum-Curvature Position Sensitivities for the Wellbore Survey Error Model. Zenodo.
+  Concept DOI: [10.5281/zenodo.24721741](https://doi.org/10.5281/zenodo.24721741).
+  [the minimum-curvature sensitivities and the interior covariance on that basis, Section 2 *Basis* (added in 1.1).]
 - Corcutt, J. (2026). Making the Exact Wellbore Anti-Collision Boundary Practical: an
   Efficient, Validated, Open Implementation, and the Cost of the Separation-Rule
   Approximation. Zenodo. DOI:
