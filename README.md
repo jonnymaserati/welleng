@@ -584,6 +584,36 @@ If your work uses the **exact continuous interior covariance** (`ErrorModel.cov_
 }
 ```
 
+If your work concerns **the survey error model's position sensitivities on the minimum-curvature basis**, please also cite:
+
+> Corcutt, J. (2026). *Minimum-Curvature Position Sensitivities for the Wellbore Survey Error Model.* Zenodo. <https://doi.org/10.5281/zenodo.24721741>
+
+```bibtex
+@misc{corcutt2026mcsensitivities,
+  author    = {Corcutt, Jonathan},
+  title     = {Minimum-Curvature Position Sensitivities for the Wellbore Survey Error Model},
+  year      = {2026},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.24721741},
+  url       = {https://doi.org/10.5281/zenodo.24721741}
+}
+```
+
+If your work concerns **relative position uncertainty at a side-track**, please also cite:
+
+> Corcutt, J. (2026). *Relative Position Uncertainty at a Wellbore Side-Track: Correlation, Kick-Off Depth and Covariance.* Zenodo. <https://doi.org/10.5281/zenodo.24721737>
+
+```bibtex
+@misc{corcutt2026sidetrack,
+  author    = {Corcutt, Jonathan},
+  title     = {Relative Position Uncertainty at a Wellbore Side-Track: Correlation, Kick-Off Depth and Covariance},
+  year      = {2026},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.24721737},
+  url       = {https://doi.org/10.5281/zenodo.24721737}
+}
+```
+
 **Built on:** welleng stands on NumPy, SciPy, pandas, trimesh, FCL and more, and implements published methods (ISCWSA, Brooks, Sawaryn, …) — see [CITATIONS.md](CITATIONS.md) for the dependency and method references to credit.
 
 ## License

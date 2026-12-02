@@ -119,6 +119,17 @@ references:
     doi: 10.5281/zenodo.21906319
   - type: article
     title: >-
+      Combining and Forward-Carrying Overlapping Wellbore Surveys: An Open
+      Implementation Demonstrated on Public Volve Data
+    authors:
+      - family-names: Corcutt
+        given-names: Jonathan
+        affiliation: "Corcutt Beheer B.V., Wassenaar, Netherlands"
+        orcid: "https://orcid.org/0009-0008-1953-7760"
+    year: 2026
+    doi: 10.5281/zenodo.22080773
+  - type: article
+    title: >-
       An Exact Continuous Interior Ellipse of Uncertainty for
       Minimum-Curvature Wellbore Surveys
     authors:
@@ -128,3 +139,25 @@ references:
         orcid: "https://orcid.org/0009-0008-1953-7760"
     year: 2026
     doi: 10.5281/zenodo.22232546
+  - type: article
+    title: >-
+      Minimum-Curvature Position Sensitivities for the Wellbore Survey Error
+      Model
+    authors:
+      - family-names: Corcutt
+        given-names: Jonathan
+        affiliation: "Corcutt Beheer B.V., Wassenaar, Netherlands"
+        orcid: "https://orcid.org/0009-0008-1953-7760"
+    year: 2026
+    doi: 10.5281/zenodo.24721741
+  - type: article
+    title: >-
+      Relative Position Uncertainty at a Wellbore Side-Track: Correlation,
+      Kick-Off Depth and Covariance
+    authors:
+      - family-names: Corcutt
+        given-names: Jonathan
+        affiliation: "Corcutt Beheer B.V., Wassenaar, Netherlands"
+        orcid: "https://orcid.org/0009-0008-1953-7760"
+    year: 2026
+    doi: 10.5281/zenodo.24721737

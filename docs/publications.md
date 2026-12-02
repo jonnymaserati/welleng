@@ -3,8 +3,7 @@
 Peer-adjacent open research published alongside `welleng` by Jonathan Corcutt
 (Corcutt Beheer B.V., Wassenaar, Netherlands;
 [ORCID 0009-0008-1953-7760](https://orcid.org/0009-0008-1953-7760)). Each paper is
-openly deposited with a citable DOI and is accompanied by an open-source reference
-implementation in `welleng`. For how to cite the software and these papers, see
+openly deposited with a citable DOI. For how to cite the software and these papers, see
 [CITATIONS.md](https://github.com/jonnymaserati/welleng/blob/main/CITATIONS.md).
 
 The `welleng` software itself has a permanent concept DOI:
@@ -73,3 +72,106 @@ the ISCWSA standard wells in open-source tests.
 
 *Keywords: tortuosity index, well trajectory, directional drilling, wellbore quality,
 minimum curvature, modified tortuosity index, torque and drag, KPI.*
+
+---
+
+## The welleng Kick-Tolerance Engine: Derivation, Provenance and Public Validation
+
+Jonathan Corcutt (2026). **DOI: [10.5281/zenodo.21412388](https://doi.org/10.5281/zenodo.21412388)**.
+
+The maximum tolerable gas influx for a well design follows from the pore- and
+fracture-pressure envelope, the casing and hole geometry and the mud weight, with a single
+gas bubble migrated to the weakest exposed point. This note documents what the engine is
+built from and reproduces the worked examples of the published methods (Thorogood et al.,
+SPE-208788-PA; Kiani Nassab et al., SPE-202426-PA; Santos et al., SPE/IADC-140113-MS and
+SPE-159175-MS), with a Hall–Yarborough real-gas Z-factor, and demonstrates it end to end on
+public Volve data.
+
+*Keywords: kick tolerance, well control, MAASP, influx, gas migration, pore pressure, fracture pressure, casing design, real-gas Z-factor.*
+
+---
+
+## The ISCWSA Extended-Course-Length Error as an Own-Only Angle Error
+
+Jonathan Corcutt (2026). **DOI: [10.5281/zenodo.21901641](https://doi.org/10.5281/zenodo.21901641)**.
+
+The ISCWSA extended-course-length (XCL) term was recast in 2018 as a position-direct
+term outside the standard weighting-function machinery. This paper shows that the angle-error
+form, propagated own-only (attributed to the preceding interval with no forward coupling),
+reproduces the position-direct covariance, is consistent with Monte Carlo sampling, and
+returns XCL to a self-contained error-model formula with a one-field OSDU schema change.
+
+*Keywords: ISCWSA, extended course length, XCL, wellbore position uncertainty, survey error model, minimum curvature, OSDU, Monte Carlo.*
+
+---
+
+## Survey Resolution Bounds Trajectory-Derived Fidelity
+
+Jonathan Corcutt (2026). **DOI: [10.5281/zenodo.21906319](https://doi.org/10.5281/zenodo.21906319)**.
+
+A denser survey or a higher-order mechanical model is intuitively expected to give a
+more accurate well. Working through survey-interval error, interpolation, tortuosity,
+covariance propagation and tiered torque and drag, this note finds that fidelity is bounded
+by the resolution of the survey, set by the bending wavelength of the near-bit assembly, not
+by survey frequency below that resolution or by model order. It records the corrections made
+against the primary literature on the way.
+
+*Keywords: wellbore position uncertainty, survey interval, extended course length, torque and drag, micro-tortuosity, minimum curvature, survey resolution.*
+
+---
+
+## Combining and Forward-Carrying Overlapping Wellbore Surveys
+
+Jonathan Corcutt (2026). **DOI: [10.5281/zenodo.22080773](https://doi.org/10.5281/zenodo.22080773)**.
+
+Overlapping surveys are combined with the best linear unbiased estimator on the interior
+covariance, so the result is continuous in measured depth, and an MWD run's systematic error
+is conditioned on an overlapping gyro and carried into the section below. The whole well is
+also treated as one block covariance with cross-station correlation, so conditioning on a
+single station tightens the whole run. Demonstrated end to end on public Volve data.
+
+*Keywords: wellbore surveying, position uncertainty, survey combination, overlapping surveys, MWD, gyroscopic survey, BLUE, covariance fusion, Volve.*
+
+---
+
+## An Exact Continuous Interior Ellipse of Uncertainty for Minimum-Curvature Wellbore Surveys
+
+Jonathan Corcutt (2026). **DOI: [10.5281/zenodo.22232546](https://doi.org/10.5281/zenodo.22232546)**.
+
+The ISCWSA/OWSG error model defines the position covariance at survey stations. This
+paper propagates each error source onto the arc between stations through the partial-leg
+Jacobian, giving a closed-form covariance that is exact at the stations and continuous
+between them, validated against an interpolated-position Monte Carlo oracle. Version 1.1
+states the basis precisely: the partial-leg step is the error model's balanced-tangential
+one, so the covariance is exact on that basis, and its rate of change jumps at each station.
+
+*Keywords: wellbore position uncertainty, ellipse of uncertainty, minimum curvature, covariance propagation, anti-collision, separation factor, ISCWSA, Monte Carlo.*
+
+---
+
+## Relative Position Uncertainty at a Wellbore Side-Track
+
+Jonathan Corcutt (2026). **DOI: [10.5281/zenodo.24721737](https://doi.org/10.5281/zenodo.24721737)**.
+
+A side-track shares every survey error with its parent down to the kick-off point, and
+anti-collision between them needs their relative covariance. This paper writes the
+recommended practice's two treatments, and a third implied by an industry test set, as
+equations: covariance subtraction is not a valid covariance in general, while shared draws
+keep the correlation of the common survey history and are realizable. It treats a kick-off
+point between survey stations and an uncertain kick-off depth.
+
+*Keywords: wellbore survey, position uncertainty, side-track, relative covariance, anti-collision, ISCWSA error model, Monte Carlo.*
+
+---
+
+## Minimum-Curvature Position Sensitivities for the Wellbore Survey Error Model
+
+Jonathan Corcutt (2026). **DOI: [10.5281/zenodo.24721741](https://doi.org/10.5281/zenodo.24721741)**.
+
+The survey error model maps each error source into position through balanced-tangential
+sensitivities, while the position itself is computed by minimum curvature. This paper derives
+the minimum-curvature sensitivities in closed form: the balanced-tangential sensitivity scaled
+by the ratio factor plus one correction term along the chord. The difference is first order in
+the dogleg per course, amplified near vertical and near horizontal.
+
+*Keywords: wellbore survey, position uncertainty, ISCWSA error model, minimum curvature, balanced tangential, covariance, Monte Carlo.*
