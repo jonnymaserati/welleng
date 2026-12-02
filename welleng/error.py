@@ -757,18 +757,32 @@ class ErrorModel():
     def cov_nev_at(self, md):
         """Arc-faithful ISCWSA covariance at an interior measured depth ``md``.
 
-        Evaluates the (3, 3) NEV covariance directly ON the minimum-curvature
-        arc at ``md``, by propagating each error source's stored station values
-        through the partial-leg interpolation Jacobian -- NOT by interpolating
+        Evaluates the (3, 3) NEV covariance at the point at ``md`` on the
+        minimum-curvature arc, by propagating each error source's stored station
+        values through the partial-leg interpolation Jacobian -- NOT by interpolating
         the assembled covariance matrix linearly between stations (which
         under-reports the separation factor by up to ~25% near doglegs) and NOT
         by inserting ``md`` as a real survey station (which would add a spurious
         extra measurement and perturb the propagation). The interpolated point
         is not a new measurement: it inherits the bounding stations' sources.
 
+        The partial-leg step is the balanced-tangential one
+        (:meth:`_partial_star_drk`, the ``drk`` form on the partial leg), for either
+        ``dp_basis``. The result reproduces the station covariance at both ends of a
+        leg and is continuous in ``md``; with the default ``dp_basis`` it is exact
+        on the error model's own basis. It is not the covariance of the realised
+        minimum-curvature arc, from which it differs at first order in the dogleg,
+        most near vertical and near horizontal. Its rate of change along the
+        wellbore jumps at each station, so a separation factor built on it is
+        continuous but has a kink at a station. With ``dp_basis='min_curve'`` the
+        stations take the minimum-curvature basis and the interior keeps the
+        balanced-tangential partial step. Reference: Corcutt (2026),
+        Minimum-Curvature Position Sensitivities for the Wellbore Survey Error
+        Model, Sections 2.3 and 2.6, doi:10.5281/zenodo.24721741.
+
         For an interior point ``q`` at arc-fraction ``f`` on leg ``[i, i+1]``,
-        station ``i`` and station ``i+1`` both drive the partial leg (via the
-        minimum-curvature arc), so the interior propagates BOTH: the own weight
+        station ``i`` and station ``i+1`` both drive the partial leg, so the
+        interior propagates BOTH: the own weight
         ``drk(i->q)`` (far station) AND station i's out-leg coupling
         ``drkplus1(i->q)`` (near station). This is exact at BOTH ends -- the
         own-only form (drk alone) is exact at f->1 but drops the coupling and

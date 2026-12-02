@@ -626,9 +626,9 @@ def covariance_block_at(survey, mds):
     covariated structure to welleng's arc-faithful interior covariance for accuracy:
 
     - the diagonal (i, i) blocks are the **analytical arc-faithful interior**
-      covariance :meth:`welleng.error.ErrorModel.cov_nev_at` -- exact at any MD,
-      on or off a survey station (avoids the ~25% dogleg under-report a full-leg /
-      linear interior incurs mid-leg); and
+      covariance :meth:`welleng.error.ErrorModel.cov_nev_at` -- exact at the
+      stations and continuous between them, on the error model's basis (avoids
+      the ~25% dogleg under-report a full-leg / linear interior incurs mid-leg); and
     - the off-diagonal (i, j) blocks are the **cross-station correlation** of the
       covariated EOU (:func:`covariance_block`), evaluated at the query MDs.
 
