@@ -652,7 +652,8 @@ def covariance_block_at(survey, mds):
 
     Notes
     -----
-    Diagonal blocks are exact (``cov_nev_at``). Off-diagonal blocks use the
+    Diagonal blocks are ``cov_nev_at``'s interior covariance (the station
+    covariance at a station, continuous between). Off-diagonal blocks use the
     correlated sources' cumulative ``sigma_e_NEV`` interpolated to the query MDs
     (first-order interior for the cross terms; exact at survey stations).
     """

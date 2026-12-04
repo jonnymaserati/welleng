@@ -769,16 +769,24 @@ class ErrorModel():
         The partial-leg step is the balanced-tangential one
         (:meth:`_partial_star_drk`, the ``drk`` form on the partial leg), for either
         ``dp_basis``. The result reproduces the station covariance at both ends of a
-        leg and is continuous in ``md``; with the default ``dp_basis`` it is exact
-        on the error model's own basis. It is not the covariance of the realised
-        minimum-curvature arc, from which it differs at first order in the dogleg,
-        most near vertical and near horizontal. Its rate of change along the
+        leg and is continuous in ``md``. Between stations the interior point's
+        attitude error is the arc-fraction blend of the two stations' attitude
+        errors (weights ``1-f`` and ``f``, below). The blend equals the derivative
+        of the balanced-tangential partial step at the stations only; between
+        them it differs from it at first order in the leg's dogleg (on a 30 m
+        leg with a 3.4 degree dogleg, by up to about 5% in one attitude column
+        at mid-leg). It is not the covariance of the realised minimum-curvature
+        arc either, from which it differs at first order in the dogleg, most
+        near vertical and near horizontal. Its rate of change along the
         wellbore jumps at each station, so a separation factor built on it is
         continuous but has a kink at a station. With ``dp_basis='min_curve'`` the
         stations take the minimum-curvature basis and the interior keeps the
-        balanced-tangential partial step. Reference: Corcutt (2026),
+        balanced-tangential partial step. References: Corcutt (2026), An Exact
+        Continuous Interior Ellipse of Uncertainty for Minimum-Curvature
+        Wellbore Surveys, version 1.1, Equations (2)-(5),
+        doi:10.5281/zenodo.24726315 (the blend); Corcutt (2026),
         Minimum-Curvature Position Sensitivities for the Wellbore Survey Error
-        Model, Sections 2.3 and 2.6, doi:10.5281/zenodo.24721741.
+        Model, Sections 2.3 and 2.6, doi:10.5281/zenodo.24721741 (the basis).
 
         For an interior point ``q`` at arc-fraction ``f`` on leg ``[i, i+1]``,
         station ``i`` and station ``i+1`` both drive the partial leg, so the
