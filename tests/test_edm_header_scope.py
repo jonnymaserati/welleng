@@ -7,15 +7,12 @@ five wellbores, ``m19dv`` in three), and a raw and a definitive header may share
 one. Headers, their stations and program intervals are read per (well,
 wellbore, id); a reference from one row to a header is resolved in the
 wellbore the row names (``tie_wellbore_id``, else its own), then up its
-sidetrack chain, then its well, then the file.
+sidetrack chain, then its well, then the file. The same checks on Volve are
+in test_edm_ipm.py.
 """
-import os
-
 import pytest
 
 from welleng.exchange.edm_stream import EDMReader
-
-VOLVE = os.path.join(os.path.dirname(__file__), "..", "data", "Volve.xml")
 
 # GitHub #353: one header id "H" in three scopes, plus a definitive "H".
 SHARED_ID = """<?xml version="1.0" encoding="UTF-8"?>
@@ -124,33 +121,3 @@ def test_a_program_row_runs_the_header_in_its_tie_wellbore(tmp_path):
         'def_survey_header_id="D2" tie_wellbore_id="WB0" survey_header_id="S0"')
     r = _reader(tmp_path, xml)
     assert [iv.tool.tool_id for iv in r.programs["D2"]] == ["T0", "T1"]
-
-
-def test_volve_program_rows_resolve_in_their_tie_wellbore():
-    """Every Volve program row's survey is the one under its tie wellbore
-    (resolving from the row's own wellbore picked another copy on 7 rows)."""
-    r = EDMReader(VOLVE)
-    rows = [iv for ivs in r.programs.values() for iv in ivs]
-    assert len(rows) == 332
-    for iv in rows:
-        h = r._program_header(iv)
-        assert h is not None
-        assert h.wellbore_id == (iv.tie_wellbore_id or iv.wellbore_id)
-
-
-def test_volve_shared_raw_ids_keep_their_own_stations():
-    """Volve well 19: raw header YlBNK is in five wellbores and m19dv in three.
-    Their stations were pooled on one header each (505 and 124), the others
-    reading 0."""
-    r = EDMReader(VOLVE)
-    got = {}
-    for h in r.survey_headers(kind="raw"):
-        if h.header_id in ("YlBNK", "m19dv"):
-            got[(h.header_id, r.wellbores[h.wellbore_id].name)] = h.n_stations
-    assert got == {
-        ("YlBNK", "19 B"): 35, ("YlBNK", "19 SR"): 342, ("YlBNK", "19 A"): 54,
-        ("YlBNK", "19 S"): 62, ("YlBNK", "19 BT2"): 12,
-        ("m19dv", "19 SR"): 36, ("m19dv", "19 A"): 51, ("m19dv", "19 BT2"): 37,
-    }
-    s = r.survey("19 BT2", kind="raw", phase=None, header_id="YlBNK")
-    assert len(s.stations) == 12
