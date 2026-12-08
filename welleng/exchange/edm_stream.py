@@ -514,6 +514,7 @@ class ProgramInterval:
     tool: Optional[SurveyTool] = None
     well_id: str = ""  # the program row's well
     wellbore_id: str = ""  # the program row's wellbore (its definitive header's)
+    tie_wellbore_id: Optional[str] = None  # wellbore holding survey_header_id
 
     def contains(self, md: float) -> bool:
         top = -np.inf if self.md_top is None else self.md_top
@@ -1259,6 +1260,7 @@ class EDMReader:
                     sequence_no=_i(a, "sequence_no"),
                     well_id=a.get("well_id", ""),
                     wellbore_id=a.get("wellbore_id", ""),
+                    tie_wellbore_id=a.get("tie_wellbore_id"),
                 )
                 self.programs.setdefault(did, []).append(iv)
                 self._programs.setdefault(_scope(a, did), []).append(iv)
@@ -1541,10 +1543,11 @@ class EDMReader:
         return None
 
     def _program_header(self, iv: ProgramInterval) -> Optional[SurveyHeader]:
-        """The raw header a program interval runs (it may be in a parent
-        wellbore of the interval's own)."""
-        return self._find_header(iv.survey_header_id, "raw",
-                                 iv.well_id, iv.wellbore_id)
+        """The raw header a program interval runs: the one in the wellbore
+        the row names in ``tie_wellbore_id`` (a sidetrack's program runs its
+        parent's surveys), else resolved from the row's own wellbore."""
+        return self._find_header(iv.survey_header_id, "raw", iv.well_id,
+                                 iv.tie_wellbore_id or iv.wellbore_id)
 
     def _tie_header(self, header: SurveyHeader) -> Optional[SurveyHeader]:
         """The header ``header`` ties on to, in the wellbore its row names

@@ -5,8 +5,9 @@ EDM reuses a survey header id across wellbores: a sidetrack carries copies of
 its parent's surveys under the same ids (Volve well 19: raw header ``YlBNK`` in
 five wellbores, ``m19dv`` in three), and a raw and a definitive header may share
 one. Headers, their stations and program intervals are read per (well,
-wellbore, id); a reference from one row to a header is resolved in its own
-wellbore, then up its sidetrack chain, then its well, then the file.
+wellbore, id); a reference from one row to a header is resolved in the
+wellbore the row names (``tie_wellbore_id``, else its own), then up its
+sidetrack chain, then its well, then the file.
 """
 import os
 
@@ -113,6 +114,28 @@ def test_references_resolve_up_the_sidetrack_chain(tmp_path):
         ("WB1", "S1"), ("WB2", "D2")]
     assert [h.n_stations for h in r.survey_headers("main", kind="raw")] == [2]
     assert sorted(h.n_stations for h in r.survey_headers("ST1", kind="raw")) == [1, 1]
+
+
+def test_a_program_row_runs_the_header_in_its_tie_wellbore(tmp_path):
+    """A program row names its survey under its tie_wellbore_id: here WB2's
+    row ties "S0" to WB0, although WB1 (nearer up the chain) holds a copy."""
+    xml = CHAIN.replace(
+        'def_survey_header_id="D2" survey_header_id="S0"',
+        'def_survey_header_id="D2" tie_wellbore_id="WB0" survey_header_id="S0"')
+    r = _reader(tmp_path, xml)
+    assert [iv.tool.tool_id for iv in r.programs["D2"]] == ["T0", "T1"]
+
+
+def test_volve_program_rows_resolve_in_their_tie_wellbore():
+    """Every Volve program row's survey is the one under its tie wellbore
+    (resolving from the row's own wellbore picked another copy on 7 rows)."""
+    r = EDMReader(VOLVE)
+    rows = [iv for ivs in r.programs.values() for iv in ivs]
+    assert len(rows) == 332
+    for iv in rows:
+        h = r._program_header(iv)
+        assert h is not None
+        assert h.wellbore_id == (iv.tie_wellbore_id or iv.wellbore_id)
 
 
 def test_volve_shared_raw_ids_keep_their_own_stations():
