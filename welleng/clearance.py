@@ -895,17 +895,19 @@ class IscwsaClearance(Clearance):
         best_off_r = _radius_on_leg(self.Ro, oi, t_mult)
 
         dist = best_dist
-        if dist < 1e-10:
-            return np.inf
-
-        u = best_u / dist
+        # below 1e-10 m the separation has no direction: its variance is taken
+        # as 0, as the station separation factor takes it (its unit vector is 0
+        # at zero distance), so the two agree and an overlap reads negative
+        u = best_u / dist if dist >= 1e-10 else np.zeros(3)
         ref_pcr = np.sqrt(max(0.0, float(u @ ref_cov @ u)))
         off_pcr = np.sqrt(max(0.0, float(u @ best_off_cov @ u)))
         sigma_s = np.sqrt(ref_pcr ** 2 + off_pcr ** 2)
         eou = self.k * np.sqrt(sigma_s ** 2 + self.sigma_pa ** 2)
         # the pedal separation factor, Sm included: the minimum found here is
-        # the minimum of the value reported
-        return float((dist - ref_r - best_off_r - self.Sm) / eou)
+        # the minimum of the value reported; a zero eou divides as the station
+        # array does (-inf for an overlap)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return float(np.float64(dist - ref_r - best_off_r - self.Sm) / eou)
 
     #: separation factors sampled inside each reference leg before refining
     _SF_LEG_SAMPLES = 8
