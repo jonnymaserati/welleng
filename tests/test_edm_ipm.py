@@ -20,7 +20,8 @@ from welleng.errors.edm_ipm import (
     parse_edm_ipm,
 )
 from welleng.exchange.edm_stream import (
-    ToolKind, ToolTerm, SurveyRun, SurveyHeader, classify_tool, open_edm,
+    EDMReader, ToolKind, ToolTerm, SurveyRun, SurveyHeader, classify_tool,
+    open_edm,
 )
 
 VOLVE = os.path.join(os.path.dirname(__file__), "..", "data", "Volve.xml")
@@ -268,7 +269,7 @@ def test_f12_plan_reproduces_compass_covariance(ipm):
     r = EDMReader(VOLVE)
     hid = "AtCw9"
     h = r.headers[hid]
-    stations = sorted(r._def_stations[hid], key=lambda s: s["md"])
+    stations = sorted(r._stations_of(h), key=lambda s: s["md"])
     mag = [m for m in ipm.magnetics
            if m.get("wellbore_id") == h.wellbore_id][0]
     prog = r.programs[hid][0]
@@ -323,8 +324,8 @@ def test_f14_actual_composed_multi_tool_vs_compass(ipm):
 
     r = EDMReader(VOLVE)
     st = None
-    for hid, stations in r._def_stations.items():
-        h = r.headers[hid]
+    for h in r.survey_headers(kind="definitive"):
+        stations = r._stations_of(h)
         wb = r.wellbores.get(h.wellbore_id)
         if wb and wb.name == "F-14" and h.phase == "ACTUAL":
             st = sorted(stations, key=lambda s: s["md"])
@@ -393,8 +394,8 @@ def test_f15d_ew_high_inc_no_lateral_underrun(ipm):
 
     r = EDMReader(VOLVE)
     st = None
-    for hid, stations in r._def_stations.items():
-        h = r.headers[hid]
+    for h in r.survey_headers(kind="definitive"):
+        stations = r._stations_of(h)
         wb = r.wellbores.get(h.wellbore_id)
         if wb and wb.name == "F-15D" and h.phase == "ACTUAL":
             st = sorted(stations, key=lambda s: s["md"])
@@ -604,8 +605,8 @@ def test_ipm_gyro_earth_rate_is_horizontal(ipm):
     from welleng.exchange.edm_stream import EDMReader, FEET_TO_METERS as F
 
     r = EDMReader(VOLVE)
-    for hid, stations in r._def_stations.items():
-        h = r.headers[hid]
+    for h in r.survey_headers(kind="definitive"):
+        stations = r._stations_of(h)
         wb = r.wellbores.get(h.wellbore_id)
         if wb and wb.name == "F-15D" and h.phase == "ACTUAL":
             st = sorted(stations, key=lambda s: s["md"])
@@ -733,8 +734,8 @@ def test_f15d_lateral_within_3pct_of_compass(ipm):
     from welleng.exchange.edm_stream import EDMReader, FEET_TO_METERS
     r = EDMReader(VOLVE)
     st = header = None
-    for hid, stations in r._def_stations.items():
-        h = r.headers[hid]
+    for h in r.survey_headers(kind="definitive"):
+        stations = r._stations_of(h)
         wb = r.wellbores.get(h.wellbore_id)
         if wb and wb.name == "F-15D" and h.phase == "ACTUAL":
             st, header = sorted(stations, key=lambda s: s["md"]), h
@@ -786,8 +787,8 @@ def _f15d_actual(ipm):
     from welleng.exchange.edm_stream import EDMReader, FEET_TO_METERS
     r = EDMReader(VOLVE)
     st = header = well_id = None
-    for hid, stations in r._def_stations.items():
-        h = r.headers[hid]
+    for h in r.survey_headers(kind="definitive"):
+        stations = r._stations_of(h)
         wb = r.wellbores.get(h.wellbore_id)
         if wb and wb.name == "F-15D" and h.phase == "ACTUAL":
             st, header, well_id = sorted(stations, key=lambda s: s["md"]), h, wb.well_id
@@ -861,3 +862,35 @@ def test_f15d_vertical_low_on_msl_depths(ipm):
     rat = _f15d_sigma_ratio(ipm, d, 0.0, None)[:, 2]
     assert rat.max() < 0.985, (rat.min(), rat.max())
     assert (np.abs(rat - 1) <= 0.03).sum() <= 5, (rat.min(), rat.max())
+
+
+# --- survey header ids scoped by well and wellbore (see test_edm_header_scope)
+
+def test_volve_program_rows_resolve_in_their_tie_wellbore():
+    """Every Volve program row's survey is the one under its tie wellbore
+    (resolving from the row's own wellbore picked another copy on 7 rows)."""
+    r = EDMReader(VOLVE)
+    rows = [iv for ivs in r.programs.values() for iv in ivs]
+    assert len(rows) == 332
+    for iv in rows:
+        h = r._program_header(iv)
+        assert h is not None
+        assert h.wellbore_id == (iv.tie_wellbore_id or iv.wellbore_id)
+
+
+def test_volve_shared_raw_ids_keep_their_own_stations():
+    """Volve well 19: raw header YlBNK is in five wellbores and m19dv in three.
+    Their stations were pooled on one header each (505 and 124), the others
+    reading 0."""
+    r = EDMReader(VOLVE)
+    got = {}
+    for h in r.survey_headers(kind="raw"):
+        if h.header_id in ("YlBNK", "m19dv"):
+            got[(h.header_id, r.wellbores[h.wellbore_id].name)] = h.n_stations
+    assert got == {
+        ("YlBNK", "19 B"): 35, ("YlBNK", "19 SR"): 342, ("YlBNK", "19 A"): 54,
+        ("YlBNK", "19 S"): 62, ("YlBNK", "19 BT2"): 12,
+        ("m19dv", "19 SR"): 36, ("m19dv", "19 A"): 51, ("m19dv", "19 BT2"): 37,
+    }
+    s = r.survey("19 BT2", kind="raw", phase=None, header_id="YlBNK")
+    assert len(s.stations) == 12

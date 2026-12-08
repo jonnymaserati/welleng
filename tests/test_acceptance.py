@@ -60,6 +60,56 @@ def test_operator_override_may_only_tighten():
             raise AssertionError(f"floor {bad} below SF=1 must be refused")
 
 
+def test_a_chain_of_overrides_never_loosens_a_tightened_floor():
+    """GitHub #353: the second override was checked against SF = 1, not the
+    current floor, so 2.0 then 1.0 put 1.5 back to acceptable."""
+    tight = AcceptanceCriteria.standard().with_operator_floor(2.0)
+    assert tight.classify(1.5).band == CRITICAL
+    for looser in (1.0, 1.5, 1.999):
+        try:
+            tight.with_operator_floor(looser)
+        except ValueError as e:
+            assert "TIGHTEN" in str(e) and "2.0" in str(e)
+        else:
+            raise AssertionError(
+                f"floor {looser} below the current 2.0 must be refused")
+    assert tight.with_operator_floor(2.0).sf_critical == 2.0   # equal is allowed
+    assert tight.with_operator_floor(3.0).classify(2.5).band == CRITICAL
+
+
+def test_a_non_finite_operator_floor_is_refused():
+    c = AcceptanceCriteria.standard()
+    for bad in (math.nan, math.inf, -math.inf):
+        try:
+            c.with_operator_floor(bad)
+        except ValueError as e:
+            assert "finite" in str(e)
+        else:
+            raise AssertionError(f"floor {bad} must be refused")
+
+
+def test_nan_is_refused_and_infinities_classify():
+    """NaN fell through every comparison to ACCEPTABLE (GitHub #353). An overlap
+    with no uncertainty is -inf (clearance's separation factor), which is
+    CRITICAL; +inf is EXCLUDE."""
+    c = AcceptanceCriteria.standard()
+    try:
+        c.classify(math.nan)
+    except ValueError as e:
+        assert "NaN" in str(e)
+    else:
+        raise AssertionError("classify(NaN) must be refused")
+    try:
+        classify(float("nan"))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("module classify(NaN) must be refused")
+    assert c.classify(-math.inf).band == CRITICAL
+    assert c.classify(-math.inf).acceptable is False
+    assert c.classify(math.inf).band == EXCLUDE
+
+
 def test_the_verdict_carries_the_action_and_criterion():
     v = classify(0.8)
     assert isinstance(v, Verdict)

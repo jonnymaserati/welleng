@@ -1,11 +1,10 @@
 """Durable derivation test: the Sawaryn LINE-landing closure is an irreducible
 degree-10 polynomial in the along-line distance ``k``.
 
-This pins WHY ``solve_clc_landing`` roots ``c0(k)`` numerically (brentq scan)
-rather than by a formula: the closure is not solvable in radicals. If anyone
-later tries to replace the numerical root with a "closed form", this test states
-the obstruction (an irreducible degree-10 polynomial → Abel-Ruffini). It also
-guards against a regression that silently lowers the closure's degree.
+This pins WHY ``solve_clc_landing`` takes the roots of ``c0(k)`` as
+companion-matrix eigenvalues rather than from a radical formula: the closure is
+not solvable in radicals (an irreducible degree-10 polynomial → Abel-Ruffini).
+It also guards against a regression that silently lowers the closure's degree.
 
 Ref: Sawaryn (2021) SPE-204111-PA Eq. 15 (degree-10) and Appendix C (landing).
 """
