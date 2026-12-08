@@ -71,7 +71,8 @@ def test_a_chain_of_overrides_never_loosens_a_tightened_floor():
         except ValueError as e:
             assert "TIGHTEN" in str(e) and "2.0" in str(e)
         else:
-            raise AssertionError(f"floor {looser} below the current 2.0 must be refused")
+            raise AssertionError(
+                f"floor {looser} below the current 2.0 must be refused")
     assert tight.with_operator_floor(2.0).sf_critical == 2.0   # equal is allowed
     assert tight.with_operator_floor(3.0).classify(2.5).band == CRITICAL
 
