@@ -561,7 +561,8 @@ def _propagate_dia_axis_cov(survey, axis_cov, axis):
         e_dia = np.zeros((n, 3))
         e_dia[:, col] = np.sqrt(lam) * u
         sig = m._sigma_e_NEV_systematic(
-            m._e_NEV(e_dia), m._e_NEV_star(e_dia)
+            m._to_position_frame(m._e_NEV(e_dia)),
+            m._to_position_frame(m._e_NEV_star(e_dia)),
         ).reshape(-1)
         block += np.outer(sig, sig)
     return 0.5 * (block + block.T)
@@ -625,9 +626,9 @@ def covariance_block_at(survey, mds):
     covariated structure to welleng's arc-faithful interior covariance for accuracy:
 
     - the diagonal (i, i) blocks are the **analytical arc-faithful interior**
-      covariance :meth:`welleng.error.ErrorModel.cov_nev_at` -- exact at any MD,
-      on or off a survey station (avoids the ~25% dogleg under-report a full-leg /
-      linear interior incurs mid-leg); and
+      covariance :meth:`welleng.error.ErrorModel.cov_nev_at` -- exact at the
+      stations and continuous between them, on the error model's basis (avoids
+      the ~25% dogleg under-report a full-leg / linear interior incurs mid-leg); and
     - the off-diagonal (i, j) blocks are the **cross-station correlation** of the
       covariated EOU (:func:`covariance_block`), evaluated at the query MDs.
 
@@ -651,7 +652,8 @@ def covariance_block_at(survey, mds):
 
     Notes
     -----
-    Diagonal blocks are exact (``cov_nev_at``). Off-diagonal blocks use the
+    Diagonal blocks are ``cov_nev_at``'s interior covariance (the station
+    covariance at a station, continuous between). Off-diagonal blocks use the
     correlated sources' cumulative ``sigma_e_NEV`` interpolated to the query MDs
     (first-order interior for the cross terms; exact at survey stations).
     """
@@ -853,7 +855,8 @@ def carry_systematic_forward(
 
     oi = overlap_idx
     if obs_subsample and len(oi) > obs_subsample:
-        oi = oi[np.linspace(0, len(oi) - 1, obs_subsample).round().astype(int)]
+        pick = np.linspace(0, len(oi) - 1, obs_subsample)  # grid-lint: ok subsample
+        oi = oi[pick.round().astype(int)]
 
     def _stack(A, idx):                       # (3*len(idx), S)
         return np.concatenate([A[:, k, :].T for k in idx], axis=0)

@@ -43,7 +43,10 @@ def _closest_x_on_arc(P0, t0, t1, delta_md, dogleg, Q, eps=1e-9):
     maximised, i.e. ``th* = atan2(qa, -qb)`` clamped to ``[0, dogleg]`` (the
     out-of-plane component of ``Q`` is constant in ``th`` and does not move the
     minimiser). Straight segments (``dogleg ~ 0``) reduce to projection of ``Q``
-    onto the start tangent. Returns ``x = th* * R``.
+    onto the start tangent. Returns ``x = th* * R``. The angle is evaluated
+    scaled by ``kappa = dogleg / delta_md`` (``atan2(d·a kappa, 1 - d·b kappa)``
+    with ``d = Q - P0``), so a near-straight segment, where ``R`` is large,
+    keeps full precision.
 
     Validated against the scipy Powell search it replaces to below the
     optimiser's own tolerance (|dx| ~ 1e-6 m, achieved distance identical).
@@ -52,29 +55,114 @@ def _closest_x_on_arc(P0, t0, t1, delta_md, dogleg, Q, eps=1e-9):
     P0 = np.asarray(P0, dtype=float)
     if dogleg < eps:
         return float(np.clip(np.dot(Q - P0, t0), 0.0, delta_md))
-    R = delta_md / dogleg
     a = t0
     b = t1 - np.dot(t1, t0) * t0
     nb = np.linalg.norm(b)
     if nb < eps:                       # tangents (anti)parallel -> effectively straight
         return float(np.clip(np.dot(Q - P0, t0), 0.0, delta_md))
     b = b / nb
-    qc = Q - (P0 + R * b)              # Q - C
-    qa = float(np.dot(qc, a))
-    qb = float(np.dot(qc, b))
+    # Scaled by kappa = 1/R: Q - C = (d - R b) loses the offset d to cancellation
+    # against R b when R is large (near-straight segment); kappa*qa = d.a and
+    # -kappa*qb = 1 - kappa d.b keep every digit, and atan2 ignores the factor.
+    kappa = dogleg / delta_md
+    d = Q - P0
+    sa = float(np.dot(d, a)) * kappa              # kappa * qa
+    sb = 1.0 - float(np.dot(d, b)) * kappa        # -kappa * qb
     # distance is minimised where f(th) = qa sin th - qb cos th is maximised.
-    theta_star = float(np.arctan2(qa, -qb))   # unconstrained optimum
+    theta_star = float(np.arctan2(sa, sb))    # unconstrained optimum
     if 0.0 <= theta_star <= dogleg:
         theta = theta_star                    # interior optimum -> global min on arc
     else:
         # optimum is off the arc: the min-distance point is an endpoint. Pick the
         # one with the larger f (NOT a naive clamp of theta_star, which can land
-        # on the wrong end when the optimum wraps past +/-pi).
-        f0 = -qb                                            # f(0)
-        fd = qa * np.sin(dogleg) - qb * np.cos(dogleg)      # f(dogleg)
-        theta = 0.0 if f0 >= fd else dogleg
-    return theta * R
+        # on the wrong end when the optimum wraps past +/-pi). kappa (f(dogleg) -
+        # f(0)) = sa sin(dogleg) - sb 2 sin^2(dogleg/2), free of 1 - cos.
+        gain = sa * np.sin(dogleg) - sb * 2.0 * np.sin(0.5 * dogleg) ** 2
+        return 0.0 if gain <= 0.0 else float(delta_md)
+    return min(theta / kappa, float(delta_md))
 
+
+
+def _check_psd(cov, name):
+    """Refuse a covariance that is not positive semidefinite.
+
+    ``cov`` is one (3, 3) matrix or a stack of them; ``None`` (no
+    covariance) passes. An eigenvalue below ``-1e-9`` times the largest
+    magnitude in its matrix is refused: that is far above the rounding of a
+    covariance assembled from sums of outer products, and far below any real
+    variance. A negative variance would otherwise read as a direction of zero
+    or infinite separation, and the separation factor as clear.
+    """
+    if cov is None:
+        return
+    c = np.asarray(cov, dtype=float).reshape(-1, 3, 3)
+    if not np.all(np.isfinite(c)):
+        raise ValueError(f"{name} holds a non-finite value.")
+    c = 0.5 * (c + np.swapaxes(c, -1, -2))
+    vals = np.linalg.eigvalsh(c)
+    floor = -1e-9 * np.max(np.abs(vals), axis=-1)
+    bad = np.flatnonzero(vals[:, 0] < floor)
+    if bad.size:
+        i = int(bad[0])
+        raise ValueError(
+            f"{name} is not positive semidefinite at station {i} (smallest "
+            f"eigenvalue {vals[i, 0]:.6g} m^2); a covariance cannot have a "
+            f"negative variance."
+        )
+
+
+def _kop_rule(error):
+    """How a source is re-zeroed at a sidetrack's KOP (ISCWSA paragraph 81):
+    ``"systematic"`` or ``"random"`` (its accumulation from the KOP down),
+    ``"systematic_depth"`` or ``"random_depth"`` (a depth-scale term, kept
+    whole below the KOP), or ``None`` (not carried below it).
+
+    A depth-scale term (``e_DIA`` with only D non-zero) accumulates with
+    absolute MD, so its increment from the KOP would understate it."""
+    e_dia = error.e_DIA
+    depth_only = (
+        e_dia.ndim == 2
+        and np.all(np.abs(e_dia[:, 1:]) < 1e-10)
+        and np.any(np.abs(e_dia[:, 0]) > 1e-10)
+    )
+    if error.propagation in ('systematic', 'global', 'within_pad'):
+        return "systematic_depth" if depth_only else "systematic"
+    if error.propagation == 'random':
+        return "random_depth" if depth_only else "random"
+    return None
+
+
+def _radius_on_leg(radius, i, t):
+    """Hole radius at arc fraction ``t`` along leg ``i``: the preceding
+    station's, and the far station's own at the leg end -- the radius
+    :meth:`welleng.survey.Survey.interpolate_mds` carries to a point it
+    inserts."""
+    return float(radius[i + 1] if t >= 1.0 else radius[i])
+
+
+def _leg_spheres(pos, md):
+    """Chord midpoints and half lengths of a path's legs (stations ``j``,
+    ``j + 1``): the leg's arc lies within half its length of its chord
+    midpoint, since ``|x - mid| <= (|x - P0| + |x - P1|) / 2 <= L / 2`` for a
+    point ``x`` on the arc. Inputs for :func:`_candidate_legs`."""
+    pos = np.asarray(pos, dtype=float)
+    return 0.5 * (pos[1:] + pos[:-1]), 0.5 * np.diff(np.asarray(md, dtype=float))
+
+
+def _candidate_legs(pos, spheres, p):
+    """Legs of a path that can hold its closest point to ``p``.
+
+    ``|p - mid| - L / 2`` bounds a leg's distance to ``p`` from below, and the
+    nearest station bounds the minimum from above, so a leg whose bound
+    exceeds the nearest station's distance cannot hold the closest point.
+    Every other leg is returned. The nearest station alone is not enough: on
+    a sparse path the closest point can lie far along a long leg whose
+    stations are both distant.
+    """
+    mid, half = spheres
+    d_station = float(norm(np.asarray(pos) - p, axis=1).min())
+    lower = norm(mid - p, axis=1) - half
+    return np.flatnonzero(lower <= d_station * (1.0 + 1e-12) + 1e-12).tolist()
 
 
 class Clearance:
@@ -122,6 +210,13 @@ class Clearance:
         The kick-off point (measured) depth along the well bore - the
         default value assures that the first survey station is utilized.
 
+    Raises
+    ------
+    ValueError
+        If either survey's ``cov_nev`` is not positive semidefinite (an
+        eigenvalue below ``-1e-9`` times the matrix's largest) or is not
+        finite. The message names the survey and the station.
+
     References
     ----------
     Sawaryn, S. J., Wilson, H.. , Bang, J.. , Nyrnes, E.. , Sentance,
@@ -146,6 +241,9 @@ class Clearance:
         self.k = k
         self.sigma_pa = sigma_pa
         self.Sm = Sm
+
+        _check_psd(reference.cov_nev, "reference.cov_nev")
+        _check_psd(offset.cov_nev, "offset.cov_nev")
 
         self._get_kop_index(kop_depth)
         self._get_ref()
@@ -212,47 +310,80 @@ class Clearance:
         cov_below = np.zeros((n_below, 3, 3))
 
         for error in errors.values():
-            # Detect depth-scale errors: e_DIA has D≠0, I=A=0
-            e_dia = error.e_DIA
-            if e_dia.ndim == 2:
-                depth_only = (
-                    np.all(np.abs(e_dia[:, 1:]) < 1e-10)
-                    and np.any(np.abs(e_dia[:, 0]) > 1e-10)
-                )
+            rule = _kop_rule(error)
+            if rule == "systematic":
+                sigma = error.sigma_e_NEV[ki:] - error.sigma_e_NEV[ki]
+            elif rule == "systematic_depth":
+                sigma = error.sigma_e_NEV[ki:].copy()
+                sigma[0] = 0.0  # zero uncertainty at KOP
+            elif rule == "random":
+                cov_below += error.cov_NEV[ki:] - error.cov_NEV[ki:ki + 1]
+                continue
+            elif rule == "random_depth":
+                cov_j = error.cov_NEV[ki:].copy()
+                cov_j[0] = 0.0  # zero at KOP
+                cov_below += cov_j
+                continue
             else:
-                depth_only = False
-
-            if error.propagation in ('systematic', 'global', 'within_pad'):
-                if depth_only:
-                    sigma = error.sigma_e_NEV[ki:].copy()
-                    sigma[0] = 0.0  # zero uncertainty at KOP
-                else:
-                    sigma = error.sigma_e_NEV[ki:] - error.sigma_e_NEV[ki]
-                # outer product: (n,3) -> (n,3,3)
-                cov_below += sigma[:, :, None] * sigma[:, None, :]
-            elif error.propagation == 'random':
-                if depth_only:
-                    cov_j = error.cov_NEV[ki:].copy()
-                    cov_j[0] = 0.0  # zero at KOP
-                    cov_below += cov_j
-                else:
-                    cov_below += (
-                        error.cov_NEV[ki:]
-                        - error.cov_NEV[ki:ki + 1]
-                    )
+                continue
+            # outer product: (n,3) -> (n,3,3)
+            cov_below += sigma[:, :, None] * sigma[:, None, :]
 
         return cov_below  # (n_below, 3, 3)
+
+    def _kop_cov_nev_at(self, md):
+        """Covariance (3, 3) at a measured depth ``md`` below the KOP, with
+        the KOP re-zeroing of :meth:`_get_ref_cov_below_kop` applied to the
+        reference's interior covariance (``ErrorModel.cov_nev_at``) source by
+        source. Equal to that method's value at every station.
+
+        A systematic source the interior carries as a covariance rather than
+        a vector (a vertical-hole substitute, or a ring-fenced term) has no
+        vector to re-zero; it is interpolated linearly between its re-zeroed
+        station covariances, exact at both stations.
+        """
+        ki = self.kop_index
+        err = self.reference.err
+        smd = np.asarray(self.reference.md, dtype=float)
+        if md <= smd[ki]:
+            return np.zeros((3, 3))     # every source is zeroed at the KOP
+        terms, _ = err._interior_cov(md, per_source=True)
+        i = int(np.clip(np.searchsorted(smd, md) - 1, ki, len(smd) - 2))
+        seg = smd[i + 1] - smd[i]
+        f = 0.0 if seg == 0.0 else float((md - smd[i]) / seg)
+        cov = np.zeros((3, 3))
+        for name, error in err.errors.errors.items():
+            rule = _kop_rule(error)
+            kind, val = terms[name]
+            if rule == "systematic" and kind == "vec":
+                v = val - error.sigma_e_NEV[ki]
+                cov += np.outer(v, v)
+            elif rule == "systematic":
+                sk = error.sigma_e_NEV[ki]
+                a = error.sigma_e_NEV[i] - sk
+                b = error.sigma_e_NEV[i + 1] - sk
+                cov += (1.0 - f) * np.outer(a, a) + f * np.outer(b, b)
+            elif rule == "systematic_depth":
+                cov += np.outer(val, val) if kind == "vec" else val
+            elif rule == "random":
+                c = np.outer(val, val) if kind == "vec" else val
+                cov += c - error.cov_NEV[ki]
+            elif rule == "random_depth":
+                cov += np.outer(val, val) if kind == "vec" else val
+        return 0.5 * (cov + cov.T)
 
     def _get_ref(self):
         if self.kop_index == 0:
             self.ref = self.reference
         else:
+            interior = None
             try:
                 if (
                     hasattr(self.reference, 'err')
                     and self.reference.err is not None
                 ):
                     cov_nev = self._get_ref_cov_below_kop()
+                    interior = self._kop_cov_nev_at
                 else:
                     cov_nev = self.reference.cov_nev[self.kop_index:]
                 cov_hla = (
@@ -291,6 +422,9 @@ class Clearance:
                 unit=self.reference.unit,
                 nev=True
             )
+            # the reference below the KOP carries no error model; its interior
+            # covariance is the model's, re-zeroed at the KOP
+            self.ref._cov_nev_at = interior
 
     @staticmethod
     def _curve(survey):
@@ -312,23 +446,20 @@ class Clearance:
         Position is interpolated by **minimum curvature** (the arc kernel,
         ``MinCurve.interpolate``, via ``_interpolate_pos_nev``) — the same wellpath the
         separation rule uses, so the between-station closest approach follows the
-        true arc, not the chord. Covariance is the **arc-faithful**
-        ``ErrorModel.cov_nev_at`` when the survey carries an error model (the same
-        interior EOU the separation-factor path uses -- one model, so the
-        Mahalanobis narrowphase and the SF rule agree); it falls back to linear
-        interpolation for a survey supplied with a bare ``cov_nev``. Radius is
-        interpolated linearly."""
+        true arc, not the chord. Covariance is the single interior rule
+        (:func:`welleng.survey._interior_cov_nev`) the separation-factor path
+        uses: the **arc-faithful** ``ErrorModel.cov_nev_at`` when the survey
+        carries an error model, the same re-zeroed at the KOP on a sidetrack
+        reference, and linear interpolation for a survey supplied with a bare
+        ``cov_nev``. Radius is the preceding station's
+        (:func:`_radius_on_leg`)."""
         md, pos, cov, rad, survey = curve
         i = int(np.clip(np.searchsorted(md, q, side="right") - 1, 0, len(md) - 2))
         p = _interpolate_pos_nev(survey, float(q - md[i]), i)   # min-curvature
         dm = md[i + 1] - md[i]
         f = 0.0 if dm == 0 else float(np.clip((q - md[i]) / dm, 0.0, 1.0))
-        err = getattr(survey, 'err', None)
-        if err is not None:
-            c = err.cov_nev_at(q).reshape(3, 3)                 # arc-faithful EOU
-        else:
-            c = (1.0 - f) * cov[i] + f * cov[i + 1]             # linear fallback
-        return p, c, float((1.0 - f) * rad[i] + f * rad[i + 1])
+        c = _interior_cov_nev(survey, i, float(q - md[i]))
+        return p, c, _radius_on_leg(rad, i, f)
 
     def _quad_form_inv(self, S, dp):
         """The combined-metric quadratic form ``dp^T S^{-1} dp`` (batched or
@@ -487,10 +618,10 @@ class IscwsaClearance(Clearance):
     clearance_args: List
         See 'welleng.clearance.Clearance` for args.
     minimize_sf: bool
-        If `True` (default), the separation-factor minimum between each
-        reference station that is a local minimum and its neighbours is found
-        (bounded search on each reference leg) and, where it is below the
-        station's value, inserted into `ref` as an interpolated station with
+        If `True` (default), every reference leg is searched for
+        separation-factor minima (sampled, then refined by bounded search;
+        see `get_sf_mins`) and each one below both stations of its leg is
+        inserted into `ref` as an interpolated station with
         its position, attitude and covariance interpolated on the arc
         (`Survey.interpolate_mds`). The value reported there is the minimum
         the search found.
@@ -745,84 +876,116 @@ class IscwsaClearance(Clearance):
         # Interpolated reference position and covariance — no Survey needed
         ref_pos = _interpolate_pos_nev(self.ref, xx, ii)
         ref_cov = self._interior_cov(self.ref, ii, xx)
-        ref_r = self.Rr[ii + 1]
+        ref_r = _radius_on_leg(self.Rr, ii, xx / delta_md[0 if x < 0 else 1])
 
         # Find closest point on offset in the two intervals around self.idx[i]
         off_idx = self.idx[i]
         n_off = len(self.offset.md)
 
-        legs = range(max(0, off_idx - 1), min(off_idx + 1, n_off - 2) + 1)
-        oi, off_pos, t_mult, best_dist, _ = self._closest_offset_point(
+        legs = sorted(
+            set(range(max(0, off_idx - 1), min(off_idx + 1, n_off - 2) + 1))
+            | set(_candidate_legs(self.offset_nevs, self._off_spheres,
+                                  ref_pos)))
+        oi, off_pos, t_mult, best_dist, xo = self._closest_offset_point(
             ref_pos, legs)
         best_u = off_pos - ref_pos
-        # the pedal path's own offset covariance (linear, sidetrack-corrected
-        # when present), so the value minimised here is the value reported
-        # after insertion
-        best_off_cov = self._interpolate_covs(oi + 1, t_mult)[1]
-        best_off_r = self.Ro[oi] + t_mult * (self.Ro[oi + 1] - self.Ro[oi])
+        # the pedal path's own offset covariance, so the value minimised here
+        # is the value reported after insertion
+        best_off_cov = self._offset_cov_nev(oi, xo, t_mult)
+        best_off_r = _radius_on_leg(self.Ro, oi, t_mult)
 
         dist = best_dist
-        if dist < 1e-10:
-            return np.inf
-
-        u = best_u / dist
+        # below 1e-10 m the separation has no direction: its variance is taken
+        # as 0, as the station separation factor takes it (its unit vector is 0
+        # at zero distance), so the two agree and an overlap reads negative
+        u = best_u / dist if dist >= 1e-10 else np.zeros(3)
         ref_pcr = np.sqrt(max(0.0, float(u @ ref_cov @ u)))
         off_pcr = np.sqrt(max(0.0, float(u @ best_off_cov @ u)))
         sigma_s = np.sqrt(ref_pcr ** 2 + off_pcr ** 2)
         eou = self.k * np.sqrt(sigma_s ** 2 + self.sigma_pa ** 2)
         # the pedal separation factor, Sm included: the minimum found here is
-        # the minimum of the value reported
-        return float((dist - ref_r - best_off_r - self.Sm) / eou)
+        # the minimum of the value reported; a zero eou divides as the station
+        # array does (-inf for an overlap)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return float(np.float64(dist - ref_r - best_off_r - self.Sm) / eou)
 
-    def _interval_minimum(self, i, delta_md):
-        """The separation-factor minimum between the stations either side of
-        station ``i``, or ``None`` when station ``i`` is itself the minimum.
+    #: separation factors sampled inside each reference leg before refining
+    _SF_LEG_SAMPLES = 8
 
-        Bounded Brent on each leg. The separation factor has a kink at the
-        station, where the reference leg changes, so each leg is searched on
-        its own. A point is returned only if it is strictly below the
-        station's own value -- which also keeps a degenerate interval (a
-        sidetrack's kick-off, where the wells share a hole) from producing a
-        point.
+    def _leg_minima(self, j, whole_leg):
+        """The separation-factor minima inside reference leg ``j`` (stations
+        ``j`` and ``j + 1``) that lie strictly below both its stations'
+        values, as ``(md, sf)`` pairs.
+
+        The leg is sampled at :attr:`_SF_LEG_SAMPLES` interior points, and
+        every sampled local minimum (stations included as the ends) is refined
+        by bounded Brent between its neighbouring samples. With ``whole_leg``
+        bounded Brent also searches the whole leg. A dip narrower than the
+        sample spacing that neither search reaches can still be missed. Each leg is
+        searched on its own: the separation factor has a kink at a station,
+        where the reference leg changes. The strict comparison with the
+        stations keeps a degenerate leg (a sidetrack's kick-off, where the
+        wells share a hole) from producing a point.
         """
-        lo, hi = -float(delta_md[0]), float(delta_md[1])
+        sf = np.ravel(self.sf)
+        length = float(self.ref.md[j + 1] - self.ref.md[j])
+        if not length > 0.0:
+            return []
+        delta_md = np.array([0.0, length])
 
         def f(x):
-            """Separation factor at MD offset ``x`` (m) from station ``i``."""
-            return self._get_sf_min(np.array([x]), i, delta_md)
+            """Separation factor at MD offset ``x`` (m) from station ``j``."""
+            return self._get_sf_min(np.array([x]), j, delta_md)
 
-        best = None
-        for a, b in ((lo, 0.0), (0.0, hi)):
-            if b <= a:
-                continue
-            res = optimize.minimize_scalar(f, bounds=(a, b), method="bounded",
-                                           options={"xatol": 1e-6})
-            if best is None or res.fun < best[1]:
-                best = (float(res.x), float(res.fun))
-        station = float(np.ravel(self.sf)[i])
-        if best is None or not best[1] < station or best[0] in (0.0, lo, hi):
-            return None
-        return best
+        xs = np.linspace(0.0, length, self._SF_LEG_SAMPLES + 2)  # grid-lint: ok seeds
+        vals = np.array([sf[j]] + [f(x) for x in xs[1:-1]] + [sf[j + 1]])
+        floor = min(sf[j], sf[j + 1])
+        # each sampled local minimum between its samples, and the whole leg
+        # where asked
+        brackets = [(0.0, length, np.inf)] if whole_leg else []
+        brackets += [
+            (xs[k - 1], xs[k + 1], vals[k]) for k in range(1, len(xs) - 1)
+            if vals[k] <= vals[k - 1] and vals[k] <= vals[k + 1]]
+        found = []
+        for a, b, seed in brackets:
+            res = optimize.minimize_scalar(
+                f, bounds=(a, b), method="bounded", options={"xatol": 1e-6})
+            x, v = (float(res.x), float(res.fun))
+            if v > seed:
+                x, v = float(0.5 * (a + b)), float(seed)
+            if v < floor and 0.0 < x < length:
+                found.append((float(self.ref.md[j]) + x, v))
+        # one point per minimum: two seeds can refine to the same one
+        found.sort()
+        return [p for i, p in enumerate(found)
+                if i == 0 or p[0] - found[i - 1][0] > 1e-3]
 
     def get_sf_mins(self):
         """
-        Method for assessing whether a minima has occurred between survey
-        station SF values on the reference well and if so calculates the
-        minimum SF value between stations (between the previous and next
-        station relative to the identified station).
+        Find the separation-factor minima between reference stations and
+        insert them into the reference.
+
+        Every reference leg is sampled and searched (:meth:`_leg_minima`),
+        not only the legs next to a station that is itself a local minimum:
+        an approach can dip inside a leg whose two stations both read higher
+        than a station elsewhere. The legs next to a local-minimum station
+        are also searched whole. A minimum is inserted where it is strictly
+        below both stations of its leg.
 
         Modifies the `sf` attribute to include the interpolated minimum `sf`
         values.
         """
-        minimas = argrelmin(self.sf)
-
+        sf = np.ravel(self.sf)
+        n = sf.size
+        # a station that is a local minimum (an end station below its one
+        # neighbour included): both its legs are also searched whole
+        local = set(np.atleast_1d(argrelmin(sf)[0]).tolist())
+        if n > 1:
+            local.update(i for i, k in ((0, 1), (n - 1, n - 2)) if sf[i] < sf[k])
         sf_interpolated = []
-
-        for minima in minimas[0].tolist():
-            delta_md = self.ref.delta_md[minima: minima + 2]
-            x_min = self._interval_minimum(minima, delta_md)
-            if x_min is not None:
-                sf_interpolated.append((self.ref.md[minima] + x_min[0], x_min[1]))
+        for j in range(n - 1):
+            sf_interpolated.extend(
+                self._leg_minima(j, whole_leg=bool({j, j + 1} & local)))
 
         if bool(sf_interpolated):
             # Insert the minima into the reference with the ONE interpolation:
@@ -887,48 +1050,44 @@ class IscwsaClearance(Clearance):
         self._off_local_tan = np.column_stack([
             np.sin(_oi) * np.cos(_oa), np.sin(_oi) * np.sin(_oa), np.cos(_oi)
         ])
+        self._off_spheres = _leg_spheres(self.offset_nevs, self.offset.md)
 
         closest = []
+        off_radius = []
         for j, (i, station) in enumerate(zip(
             self.idx, self.ref_nevs.tolist()
         )):
             # Closest point on the two offset segments straddling the coarse
-            # nearest station `i` -- analytic point-to-arc (was a scipy Powell
-            # search per segment; the min-curvature segment is a planar circular
-            # arc, so the closest point is closed-form). `x*` in [0, seg_md],
-            # `f*` the achieved centre-to-centre distance.
-            legs = [leg for leg in (i - 1, i)
-                    if 0 <= leg < len(self.offset_nevs) - 1]
+            # nearest station `i`, and on any other leg that can be closer
+            # (`_candidate_legs`) -- analytic point-to-arc (the min-curvature
+            # segment is a planar circular arc, so the closest point is
+            # closed-form). `x*` in [0, seg_md], `f*` the achieved
+            # centre-to-centre distance.
+            legs = sorted(
+                {leg for leg in (i - 1, i)
+                 if 0 <= leg < len(self.offset_nevs) - 1}
+                | set(_candidate_legs(self.offset_nevs, self._off_spheres,
+                                      np.asarray(station))))
             oi, pos, t_mult, dist, xo = self._closest_offset_point(
                 station, legs)
+            off_radius.append(_radius_on_leg(self.Ro, oi, t_mult))
             closest.append((
                 station,
                 self.offset.md[oi] + xo,
                 (xo, dist),
-                self._interpolate_covs(oi + 1, t_mult),
+                self._offset_cov_nev(oi, xo, t_mult),
                 pos,
             ))
 
         self.closest = closest
+        self._off_radius = np.array(off_radius)
         # angles at the closest points from the arc kernel, all at once
         md = np.array([r[1] for r in self.closest])
         _, inc, azi = self.offset.interpolate(md, angles=True)
         n, e, tvd = np.array([r[4] for r in self.closest]).T
         x, y, z = e, n, tvd
 
-        cov_hla = np.array([
-            [
-                r[3][0],
-            ]
-            for r in self.closest
-        ])
-
-        cov_nev = np.array([
-            [
-                r[3][1],
-            ]
-            for r in self.closest
-        ])
+        cov_nev = np.array([r[3] for r in self.closest])
 
         self.off = Survey(
             md=md,
@@ -939,7 +1098,6 @@ class IscwsaClearance(Clearance):
             tvd=tvd,
             header=self.offset.header,
             error_model=None,
-            cov_hla=cov_hla,
             cov_nev=cov_nev,
             start_xyz=[x[0], y[0], z[0]],
             start_nev=[n[0], e[0], tvd[0]],
@@ -957,30 +1115,19 @@ class IscwsaClearance(Clearance):
         """
         return
 
-    def _interpolate_covs(self, i, mult):
+    def _offset_cov_nev(self, oi, xo, t):
+        """Offset covariance (3, 3) at the point ``xo`` along leg ``oi``
+        (arc fraction ``t``): the station's own at a leg end, otherwise the
+        single interior-covariance rule (:func:`welleng.survey._interior_cov_nev`,
+        the error model's ``cov_nev_at`` when the offset carries one), the
+        rule the reference side and ``interpolate_mds`` use.
         """
-        Returns the interpolated covariance matrices for the interpolated
-        survey points representing the closest points on the offset well
-        relative to each reference well survey station.
-        """
-        if self._off_cov_nev_corrected is not None:
-            cov_hla_src = self._off_cov_hla_corrected
-            cov_nev_src = self._off_cov_nev_corrected
-        else:
-            cov_hla_src = self.offset.cov_hla
-            cov_nev_src = self.offset.cov_nev
-
-        cov_hla_new = (
-            cov_hla_src[i - 1]
-            + mult * (cov_hla_src[i] - cov_hla_src[i - 1])
-        )
-
-        cov_nev_new = (
-            cov_nev_src[i - 1]
-            + mult * (cov_nev_src[i] - cov_nev_src[i - 1])
-        )
-
-        return (cov_hla_new, cov_nev_new)
+        cov = np.asarray(self.offset.cov_nev).reshape(-1, 3, 3)
+        if t == 0.0:
+            return cov[oi]
+        if t == 1.0:
+            return cov[oi + 1]
+        return self._interior_cov(self.offset, oi, xo)
 
     def _get_delta_nev_vectors(self):
         temp = self.off_nevs - self.ref_nevs
@@ -1055,7 +1202,7 @@ class IscwsaClearance(Clearance):
         ))
 
     def _get_calc_hole(self):
-        self.calc_hole = self.Rr + self.Ro[self.idx]
+        self.calc_hole = self.Rr + self._off_radius
 
     def _traveling_cylinder(self):
         """
@@ -1177,6 +1324,29 @@ class MahalanobisClearance(Clearance):
         if len(Rp) < 2 or len(Op) < 2:
             return sf
 
+        # The offset's stations alone miss an approach far along a long leg
+        # whose stations are both distant (a sparse offset). Each reference
+        # station is also scored at the Euclidean closest point on every leg
+        # that can hold it (_candidate_legs), and those legs are searched in
+        # the narrowphase below.
+        o_inc = np.asarray(self.offset.inc_rad, float)
+        o_azi = np.asarray(self.offset.azi_grid_rad, float)
+        o_tan = np.column_stack([np.sin(o_inc) * np.cos(o_azi),
+                                 np.sin(o_inc) * np.sin(o_azi), np.cos(o_inc)])
+        spheres = _leg_spheres(Op, Omd)
+        pedal_legs = []
+        for i in range(len(Rp)):
+            found = {}
+            for leg in _candidate_legs(Op, spheres, Rp[i]):
+                x = _closest_x_on_arc(Op[leg], o_tan[leg], o_tan[leg + 1],
+                                      Omd[leg + 1] - Omd[leg],
+                                      self.offset.dogleg[leg + 1], Rp[i])
+                q = Omd[leg] + x
+                found[leg] = q
+                sf[i] = min(sf[i], self._sf_point(Rp[i], Rc[i], Rr[i],
+                                                  *self._at(off, q)))
+            pedal_legs.append(found)
+
         # NARROWPHASE: continuous 2-D minimisation over the two curve parameters
         # from the broadphase candidates — the true minimum falls between
         # stations. Converges to a tolerance (no fixed step); each search is
@@ -1208,6 +1378,55 @@ class MahalanobisClearance(Clearance):
             """The legs either side of station ``i`` (one at an end)."""
             return [(md[a], md[a + 1]) for a in (i - 1, i) if 0 <= a < len(md) - 1]
 
+
+        def position(curve, q):
+            """Position alone at curve parameter ``q`` (``_at`` without the
+            covariance, which the distance search does not need)."""
+            md, _, _, _, survey = curve
+            k = int(np.clip(np.searchsorted(md, q, side="right") - 1, 0, len(md) - 2))
+            return _interpolate_pos_nev(survey, float(q - md[k]), k)
+
+        def nearest_on_offset(pr):
+            """Euclidean distance from ``pr`` to the offset, the leg holding
+            the closest point and its MD (closed form on each candidate leg)."""
+            best = (np.inf, -1, 0.0)
+            for leg in _candidate_legs(Op, spheres, pr):
+                x = _closest_x_on_arc(Op[leg], o_tan[leg], o_tan[leg + 1],
+                                      Omd[leg + 1] - Omd[leg],
+                                      self.offset.dogleg[leg + 1], pr)
+                q = Omd[leg] + x
+                best = min(best, (float(norm(position(off, q) - pr)), leg, q))
+            return best
+
+        def from_approach(i, j):
+            """Least SF from the Euclidean closest approach along each
+            reference leg beside station ``i`` (bounded Brent of the
+            closed-form distance to the offset). The SF minimum sits in a
+            narrow valley around that approach, which a simplex started at the
+            stations can stop short of; and on a sparse reference the approach
+            can lie mid-leg, on offset legs far from station ``j``. The
+            simplex starts at the approach and is bounded to the reference leg
+            and to station ``j``'s legs, or to the approach's leg and its
+            neighbours when it lies elsewhere."""
+            best = np.inf
+            for a in (i - 1, i):
+                if not 0 <= a < len(Rmd) - 1:
+                    continue
+                rq = float(optimize.minimize_scalar(
+                    lambda r: nearest_on_offset(position(ref, r))[0],
+                    bounds=(Rmd[a], Rmd[a + 1]), method="bounded",
+                    options={"xatol": self._tol}).x)
+                _, oe, oq = nearest_on_offset(position(ref, rq))
+                if oe in (j - 1, j):
+                    o_lo, o_hi = Omd[max(j - 1, 0)], Omd[min(j + 1, len(Omd) - 1)]
+                else:
+                    o_lo, o_hi = Omd[max(oe - 1, 0)], Omd[min(oe + 2, len(Omd) - 1)]
+                res = optimize.minimize(objective, x0=[rq, oq], method="Nelder-Mead",
+                                        bounds=[(Rmd[a], Rmd[a + 1]), (o_lo, o_hi)],
+                                        options={"xatol": self._tol, "fatol": 1e-7})
+                best = min(best, float(res.fun))
+            return best
+
         for i in sorted(local):
             j = best_j[i]
             ref_legs, off_legs = legs(Rmd, i), legs(Omd, j)
@@ -1227,7 +1446,19 @@ class MahalanobisClearance(Clearance):
                     lambda q: self._sf_point(*self._at(ref, q), Op[j], Oc[j], Ro[j]),
                     bounds=(lo, hi), method="bounded", options={"xatol": self._tol})
                 best = min(best, float(res.fun))
-            sf[i] = best
+            for leg, q0 in pedal_legs[i].items():   # other legs that can be closest
+                if leg in (j - 1, j):
+                    continue
+                lo, hi = Omd[leg], Omd[leg + 1]
+                res = optimize.minimize_scalar(
+                    lambda q: self._sf_point(Rp[i], Rc[i], Rr[i], *self._at(off, q)),
+                    bounds=(lo, hi), method="bounded", options={"xatol": self._tol})
+                best = min(best, float(res.fun))
+                res = optimize.minimize(objective, x0=[Rmd[i], q0], method="Nelder-Mead",
+                                        bounds=[bounds[0], (lo, hi)],
+                                        options={"xatol": self._tol, "fatol": 1e-7})
+                best = min(best, float(res.fun))
+            sf[i] = min(best, from_approach(i, j))
         return sf
 
 
@@ -1548,6 +1779,8 @@ def combined_cov_mesh(
     # map other's covariance + hole radius onto each survey station (nearest).
     # Use the authoritative n/e/tvd positions (as WellMesh does for its
     # vertices), not survey.pos_nev which can diverge from them.
+    _check_psd(survey.cov_nev, "survey.cov_nev")
+    _check_psd(other.cov_nev, "other.cov_nev")
     survey_nev = np.column_stack([survey.n, survey.e, survey.tvd])
     other_nev = np.column_stack([other.n, other.e, other.tvd])
     idx = KDTree(other_nev).query(survey_nev)[1]

@@ -561,8 +561,8 @@ def test_compass_gyro_parity_raises_sigma_v(ipm):
     sh = we.survey.SurveyHeader(
         name="g", azi_reference="grid", latitude=58.44, longitude=1.89,
         b_total=50000.0, dip=72.0, declination=-1.5)
-    md = np.linspace(0, 2000, 40)
-    inc = np.linspace(0, 10, 40)
+    md = np.linspace(0, 2000, 40)  # grid-lint: ok survey stations, not a search
+    inc = np.linspace(0, 10, 40)  # grid-lint: ok survey stations, not a search
     azi = np.full(40, 45.0)
 
     def sigV(parity):
@@ -645,3 +645,219 @@ def test_ipm_gyro_counts_as_latitude_dependent():
     assert _model_uses_latitude({"azimuth_formula": "1/(cos(lat)*cos(inc))"})
     assert _model_uses_latitude({"azimuth_formula": "1/Cos(Latitude)"})
     assert not _model_uses_latitude({"azimuth_formula": "latsf*tvd + sin(azm)"})
+
+
+# --- Tie between survey runs: the earlier run's realisation is carried THROUGH the
+# tie station (ISCWSA Error Model Definition Rev 5.13 s4.7.1, eq. 30-31: the last
+# station of the earlier run acts on its last interval and on the interval to the
+# next run's first station).
+
+from welleng.composition import SurveyComposition, SurveySection  # noqa: E402
+
+TIE_TOOL = "Magn, IFR, mag-corr, dual incl"
+
+
+def _tie_header():
+    return we.survey.SurveyHeader(
+        name="tie", azi_reference="grid", deg=True, b_total=50515.8,
+        dip=71.6, declination=-0.22, latitude=58.4, longitude=1.9,
+    )
+
+
+def _two_sections(ipm, n=25, T=12):
+    md = 500.0 + 100.0 * np.arange(n)
+    inc = np.linspace(30.0, 60.0, n)  # grid-lint: ok survey stations, not a search
+    azi = np.linspace(20.0, 80.0, n)  # grid-lint: ok survey stations, not a search
+    hdr = _tie_header()
+    comp = SurveyComposition([
+        SurveySection(md=md[:T + 1], inc=inc[:T + 1], azi=azi[:T + 1], deg=True,
+                      error_model=ipm.error_model(TIE_TOOL), tool_id="s0"),
+        SurveySection(md=md[T:], inc=inc[T:], azi=azi[T:], deg=True,
+                      error_model=ipm.error_model(TIE_TOOL), tool_id="s1",
+                      share_mode="all_independent"),
+    ], header=hdr).survey()
+    one = we.survey.Survey(md=md, inc=inc, azi=azi, deg=True, header=hdr,
+                           error_model=ipm.error_model(TIE_TOOL))
+    return md, inc, azi, T, comp, one
+
+
+def test_severed_tie_random_equals_one_survey(ipm):
+    """A station's random error is independent of any tie: two runs of the same
+    tool content, tied all_independent, give the one-survey random covariance
+    (1e-12 m^2)."""
+    *_, T, comp, one = _two_sections(ipm)
+    d = np.abs(np.asarray(comp.cov_nev_random) - np.asarray(one.cov_nev_random))
+    assert d.max() < 1e-12, f"random covariance changed by the tie: {d.max():.3e}"
+
+
+def _compose_with_tie_only_section(ipm):
+    md, inc, azi, T, *_ = _two_sections(ipm)
+
+    def sec(a, b, tid, sm=None):
+        return SurveySection(md=md[a:b], inc=inc[a:b], azi=azi[a:b], deg=True,
+                             error_model=ipm.error_model(TIE_TOOL), tool_id=tid,
+                             share_mode=sm)
+
+    return SurveyComposition([
+        sec(0, T + 1, "s0"),
+        sec(T, T + 1, "s1", "all_independent"),
+        sec(T, len(md), "s2", "all_independent"),
+    ], header=_tie_header()).survey()
+
+
+def test_tie_only_section_refused(ipm):
+    """A section holding only its tie station adds no station and leaves no
+    interval to carry the tie through: ValueError, also under ``python -O``
+    (where an ``assert`` would be stripped and the composition would build)."""
+    import subprocess
+    import sys
+
+    with pytest.raises(ValueError, match="at least two stations"):
+        _compose_with_tie_only_section(ipm)
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import test_edm_ipm as t\n"
+        "try:\n"
+        "    t._compose_with_tie_only_section(t.parse_edm_ipm(t.VOLVE))\n"
+        "except ValueError as e:\n"
+        "    sys.exit(0 if 'at least two stations' in str(e) else 3)\n"
+        "sys.exit(4)\n"
+    )
+    r = subprocess.run([sys.executable, "-O", "-c", code, os.path.dirname(__file__)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, f"python -O: rc {r.returncode}\n{r.stderr[-2000:]}"
+
+
+def test_f15d_lateral_within_3pct_of_compass(ipm):
+    """Volve F-15D ACTUAL, four runs as in the COMPASS program: sigma_N and sigma_E
+    within 3% of the stored COMPASS covariance wherever sigma > 0.5 m."""
+    from welleng.exchange.edm_stream import EDMReader, FEET_TO_METERS
+    r = EDMReader(VOLVE)
+    st = header = None
+    for hid, stations in r._def_stations.items():
+        h = r.headers[hid]
+        wb = r.wellbores.get(h.wellbore_id)
+        if wb and wb.name == "F-15D" and h.phase == "ACTUAL":
+            st, header = sorted(stations, key=lambda s: s["md"]), h
+    mag = [m for m in ipm.magnetics if m.get("wellbore_id") == header.wellbore_id][0]
+    F = FEET_TO_METERS
+    md = np.array([s["md"] for s in st]) * F
+    inc = np.array([s["inc"] for s in st])
+    azi = np.array([s["azi"] for s in st])
+    cc = np.array([s["cov"] for s in st]) * F ** 2
+    sh = we.survey.SurveyHeader(
+        name="F-15D", azi_reference="grid", latitude=58.4416, longitude=1.8875,
+        b_total=float(mag["field_strength"]), dip=float(mag["dip_angle"]),
+        declination=float(mag["declination"]),
+    )
+    gyro = ipm.error_model("Wellbore Surveyor, stat")
+    mwd1 = ipm.error_model("Magn, IFR, mag-corr, dual incl")
+    mwd2 = ipm.error_model("Magn, IFR, non-mag, dual incl")
+    i1 = int(np.argmin(np.abs(md - 1310.0)))
+    i1b = int(np.argmin(np.abs(md - 2560.0)))
+    i2 = int(np.argmin(np.abs(md - 3220.0)))
+    cov = SurveyComposition(sections=[
+        SurveySection(md=md[:i1 + 1], inc=inc[:i1 + 1], azi=azi[:i1 + 1], header=sh,
+                      error_model=gyro, tool_id="gyro"),
+        SurveySection(md=md[i1:i1b + 1], inc=inc[i1:i1b + 1],
+                      azi=azi[i1:i1b + 1], header=sh, error_model=mwd1,
+                      tool_id="mwd1a", share_mode="all_independent"),
+        SurveySection(md=md[i1b:i2 + 1], inc=inc[i1b:i2 + 1],
+                      azi=azi[i1b:i2 + 1], header=sh, error_model=mwd1,
+                      tool_id="mwd1b", share_mode="globals_shared"),
+        SurveySection(md=md[i2:], inc=inc[i2:], azi=azi[i2:], header=sh,
+                      error_model=mwd2, tool_id="mwd2",
+                      share_mode="globals_shared"),
+    ]).survey().cov_nev
+    sig_we = np.sqrt(np.stack([cov[:, 0, 0], cov[:, 1, 1]], axis=1))
+    sig_cp = np.sqrt(np.stack([cc[:, 3], cc[:, 0]], axis=1))
+    m = sig_cp > 0.5
+    for col, lab in ((0, "N"), (1, "E")):
+        ratio = sig_we[m[:, col], col] / sig_cp[m[:, col], col]
+        bad = np.abs(ratio - 1) > 0.03
+        assert not bad.any(), (
+            f"sigma_{lab}: {bad.sum()}/{bad.size} stations outside 3%, "
+            f"range {ratio.min():.3f}-{ratio.max():.3f}"
+        )
+
+
+def _f15d_actual(ipm):
+    """Volve F-15D ACTUAL definitive stations (SI), the stored COMPASS covariances
+    and the elevation of the well's default depth datum above MSL."""
+    from welleng.exchange.edm_stream import EDMReader, FEET_TO_METERS
+    r = EDMReader(VOLVE)
+    st = header = well_id = None
+    for hid, stations in r._def_stations.items():
+        h = r.headers[hid]
+        wb = r.wellbores.get(h.wellbore_id)
+        if wb and wb.name == "F-15D" and h.phase == "ACTUAL":
+            st, header, well_id = sorted(stations, key=lambda s: s["md"]), h, wb.well_id
+    datum = next(d for d in r.datums[well_id] if d.get("is_default") == "Y")
+    mag = [m for m in ipm.magnetics if m.get("wellbore_id") == header.wellbore_id][0]
+    F = FEET_TO_METERS
+    return dict(
+        md=np.array([s["md"] for s in st]) * F, inc=np.array([s["inc"] for s in st]),
+        azi=np.array([s["azi"] for s in st]), tvd=np.array([s["tvd"] for s in st]) * F,
+        cc=np.array([s["cov"] for s in st]) * F ** 2, mag=mag,
+        elev=float(datum["datum_elevation"]) * F)
+
+
+def _f15d_sigma_ratio(ipm, d, elev, start_tvd):
+    """welleng / COMPASS 1-sigma (N, E, V) for F-15D composed as the COMPASS
+    program (ties at 1309.6, 2558.1 and 3243.1 m MSL, globals shared), with MD
+    measured from ``elev`` above MSL. The mid-leg 3243.1 m station is inserted
+    by min-curve interpolation and dropped before comparing; station 0 (the
+    tie-on, zero covariance) is excluded."""
+    sh = we.survey.SurveyHeader(
+        name="F-15D", azi_reference="grid", latitude=58.4416, longitude=1.8875,
+        b_total=float(d["mag"]["field_strength"]), dip=float(d["mag"]["dip_angle"]),
+        declination=float(d["mag"]["declination"]))
+    md, inc, azi = d["md"] + elev, np.where(d["inc"] > 0, d["inc"], 1e-6), d["azi"]
+    b = 3243.1 + elev
+    nd = we.survey.Survey(md=md, inc=inc, azi=azi, deg=True,
+                          header=sh).interpolate_md(b)
+    i = int(np.searchsorted(md, b))
+    md, inc, azi = (np.insert(md, i, b), np.insert(inc, i, nd.inc_deg),
+                    np.insert(azi, i, nd.azi_deg))
+    keep = np.insert(np.ones(d["md"].size, bool), i, False)
+    cut = ([0] + [int(np.searchsorted(md, x + elev - 1e-6))
+                  for x in (1309.6, 2558.1, 3243.1)] + [md.size - 1])
+    tools = ("Wellbore Surveyor, stat", "Magn, IFR, mag-corr, dual incl",
+             "Magn, IFR, mag-corr, dual incl", "Magn, IFR, non-mag, dual incl")
+    secs = [SurveySection(md=md[lo:hi + 1], inc=inc[lo:hi + 1], azi=azi[lo:hi + 1],
+                          deg=True, header=sh, error_model=ipm.error_model(t),
+                          tool_id=f"run{k}",
+                          share_mode=None if k == 0 else "globals_shared")
+            for k, (t, lo, hi) in enumerate(zip(tools, cut[:-1], cut[1:]))]
+    comp = (SurveyComposition(secs) if start_tvd is None
+            else SurveyComposition(secs, start_nev=[0.0, 0.0, start_tvd]))
+    cov = np.asarray(comp.survey().cov_nev)[keep]
+    cc = d["cc"]                                  # [xx, xy, xz, yy, yz, zz], x = East
+    s_cp = np.sqrt(np.stack([cc[:, 3], cc[:, 0], cc[:, 5]], 1))[1:]
+    s_we = np.sqrt(np.stack([cov[:, j, j] for j in range(3)], 1))[1:]
+    return s_we / s_cp
+
+
+def test_f15d_within_3pct_of_compass_on_datum_depths(ipm):
+    """Volve F-15D ACTUAL: the depth-weighted IPM terms (depth scale on MD,
+    stretch on MD x TVD) are evaluated by COMPASS on depths from the design
+    datum (rotary table, 54.9 m above MSL), while the export stores MD and TVD
+    from MSL. Composed on datum depths (MD + elevation, start TVD = first
+    station's TVD + elevation), sigma N, E and V are within 3% of the stored
+    covariance at every station, and sigma V within 0.5%."""
+    d = _f15d_actual(ipm)
+    rat = _f15d_sigma_ratio(ipm, d, d["elev"], d["tvd"][0] + d["elev"])
+    for col, lab in enumerate("NEV"):
+        bad = np.abs(rat[:, col] - 1) > 0.03
+        assert not bad.any(), (
+            f"sigma_{lab}: {bad.sum()}/{bad.size} stations outside 3%, "
+            f"range {rat[:, col].min():.4f}-{rat[:, col].max():.4f}")
+    assert np.abs(rat[:, 2] - 1).max() < 0.005, (rat[:, 2].min(), rat[:, 2].max())
+
+
+def test_f15d_vertical_low_on_msl_depths(ipm):
+    """Calibration for the test above: the same composition on the stored MSL
+    depths, starting at TVD 0, is low on sigma V, so the datum gate can fail."""
+    d = _f15d_actual(ipm)
+    rat = _f15d_sigma_ratio(ipm, d, 0.0, None)[:, 2]
+    assert rat.max() < 0.985, (rat.min(), rat.max())
+    assert (np.abs(rat - 1) <= 0.03).sum() <= 5, (rat.min(), rat.max())

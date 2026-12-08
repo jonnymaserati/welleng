@@ -94,10 +94,15 @@ class ErrorModel():
         Array of (md, inc_rad, azi_true_rad) per station, shape (n, 3).
     drdp : numpy.ndarray
         Jacobian of position with respect to survey parameters (depth,
-        inclination, azimuth) in NEV coordinates.
+        inclination, azimuth) in NEV coordinates referenced to true north
+        (the azimuths the weighting functions use).
     cov_NEVs : numpy.ndarray
         Summed covariance matrices in NEV coordinates per station, shape
-        (n, 3, 3). Accessible via ``errors.cov_NEVs``.
+        (n, 3, 3). Accessible via ``errors.cov_NEVs``. Every NEV error vector
+        and covariance the model outputs (per source and summed, and
+        :meth:`cov_nev_at`) is in the survey's position frame: north is grid
+        north, the axes of ``Survey.n`` / ``Survey.e``, turned from true north
+        by the header's grid convergence.
     """
 
     class Error:
@@ -194,6 +199,7 @@ class ErrorModel():
             self.survey_drdp = self.survey_rad
             self.drdp = self._drdp(self.survey_drdp)
             self.drdp_sing = self._drdp_sing(self.survey_drdp)
+            self._set_position_frame()
             self._validate_mag_reference(error_model)
             self.errors = ToolError(error=self, model=error_model)
             return
@@ -226,6 +232,7 @@ class ErrorModel():
         self.survey_drdp = self.survey_rad
         self.drdp = self._drdp(self.survey_drdp)
         self.drdp_sing = self._drdp_sing(self.survey_drdp)
+        self._set_position_frame()
 
         # if self.error_model.split("_")[0] == "iscwsa":
         #     self.errors = iscwsaMwd(
@@ -371,6 +378,31 @@ class ErrorModel():
         # registry string model: pre-Rev5 ISCWSA models predate the surface tie-on
         tok = str(error_model).lower().split()[-1]
         return tok not in ('rev0', 'rev1', 'rev2', 'rev3', 'rev4')
+
+    def _set_position_frame(self):
+        """The rotation from true-north NEV axes to the survey's position
+        frame (grid north): azimuth grid = true - convergence, so a vector
+        turns by -convergence about vertical. None when the convergence is
+        zero, leaving every output bit-identical to the true-north form."""
+        g = float(getattr(self.survey.header, "convergence", 0.0) or 0.0)
+        self._grid_rotation = None if g == 0.0 else np.array([
+            [np.cos(g), np.sin(g), 0.0],
+            [-np.sin(g), np.cos(g), 0.0],
+            [0.0, 0.0, 1.0],
+        ])
+
+    def _to_position_frame(self, a, cov=False):
+        """NEV vectors ``(..., 3)`` (rows), or covariances ``(..., 3, 3)``
+        with ``cov=True``, from true-north axes to the survey's position frame
+        (:meth:`_set_position_frame`). The model computes in true north, the
+        frame its weighting functions use (``_e_NEV`` and ``_e_NEV_star``
+        return true north); every NEV quantity it outputs passes through here
+        exactly once, stored vectors in :meth:`_generate_error`."""
+        R = getattr(self, "_grid_rotation", None)
+        if R is None or a is None:
+            return a
+        a = np.asarray(a, dtype=float)
+        return R @ a @ R.T if cov else a @ R.T
 
     def _e_NEV(self, e_DIA):
         D, I, A = e_DIA.T
@@ -581,7 +613,7 @@ class ErrorModel():
                     inc[k - 1], azi[k - 1], inc[k], azi[k], md[k] - md[k - 1]
                 )
                 D, I, A = src.e_DIA[k]
-                recon = ddk * D + dik * I + dak * A
+                recon = self._to_position_frame(ddk * D + dik * I + dak * A)
                 ref = src.e_NEV_star[k]
                 scale = max(1e-9, float(np.max(np.abs(ref))))
                 if np.max(np.abs(recon - ref)) > 1e-6 * scale:
@@ -643,9 +675,36 @@ class ErrorModel():
                 )
         cov_linear = (np.sum([s.cov_NEV for s in lin], axis=0)
                       if lin else np.zeros((n, 3, 3)))
+        # At a vertical station a weight with 1/sin(inc) has no value; the
+        # station takes ISCWSA's vertical-hole substitute (Rev 5.13 Sec 11.5),
+        # a position-space vector that replaces the Jacobian's. Such a station
+        # is found where a source's stored vectors differ from the Jacobian's
+        # (its tie station 0 included, zero under the substitute). A leg
+        # touching one takes that source linearly between its station
+        # covariances (cov_nev_at), which keeps the leg exact at both
+        # stations: the partial-leg Jacobian would otherwise carry the
+        # station's raw e_DIA, which the stored vectors never used.
+        vlim = float(getattr(self.survey.header, "vertical_inc_limit", 0.0))
+        vert = np.asarray(self.survey_rad[:, 1]) < vlim
+        subst = np.zeros((len(std), n), dtype=bool)
+        if vert.any():
+            for k, src in enumerate(std):
+                dia = np.nan_to_num(np.asarray(src.e_DIA, dtype=float),
+                                    nan=0.0, posinf=0.0, neginf=0.0)
+                own = (self._to_position_frame(self._e_NEV(dia)),
+                       self._to_position_frame(self._e_NEV_star(dia)))
+                kept = (src.e_NEV, src.e_NEV_star)
+                same = np.ones(n, dtype=bool)
+                for a, b in zip(own, kept):
+                    same &= np.all(np.isclose(a, b, rtol=1e-9, atol=1e-12),
+                                   axis=-1)
+                subst[k] = vert & ~same
+        cov_std = (np.array([s.cov_NEV for s in std]) if std
+                   else np.zeros((0, n, 3, 3)))
         cached = dict(
             e_DIA=e_dia, e_NEV_star=e_star, sigma_e_NEV=sig, random=rand,
             cov_random=cov_random, cov_linear=cov_linear,
+            subst=subst, cov_std=cov_std,
             # per-std-source propagation mode (aligned with sigma_e_NEV rows) --
             # lets a consumer select which persistence class carries forward
             # (e.g. 'global' geomag/declination persists across tool/BHA).
@@ -698,18 +757,40 @@ class ErrorModel():
     def cov_nev_at(self, md):
         """Arc-faithful ISCWSA covariance at an interior measured depth ``md``.
 
-        Evaluates the (3, 3) NEV covariance directly ON the minimum-curvature
-        arc at ``md``, by propagating each error source's stored station values
-        through the partial-leg interpolation Jacobian -- NOT by interpolating
+        Evaluates the (3, 3) NEV covariance at the point at ``md`` on the
+        minimum-curvature arc, by propagating each error source's stored station
+        values through the partial-leg interpolation Jacobian -- NOT by interpolating
         the assembled covariance matrix linearly between stations (which
         under-reports the separation factor by up to ~25% near doglegs) and NOT
         by inserting ``md`` as a real survey station (which would add a spurious
         extra measurement and perturb the propagation). The interpolated point
         is not a new measurement: it inherits the bounding stations' sources.
 
+        The partial-leg step is the balanced-tangential one
+        (:meth:`_partial_star_drk`, the ``drk`` form on the partial leg), for either
+        ``dp_basis``. The result reproduces the station covariance at both ends of a
+        leg and is continuous in ``md``. Between stations the interior point's
+        attitude error is the arc-fraction blend of the two stations' attitude
+        errors (weights ``1-f`` and ``f``, below). The blend equals the derivative
+        of the balanced-tangential partial step at the stations only; between
+        them it differs from it at first order in the leg's dogleg (on a 30 m
+        leg with a 3.4 degree dogleg, by up to about 5% in one attitude column
+        at mid-leg). It is not the covariance of the realised minimum-curvature
+        arc either, from which it differs at first order in the dogleg, most
+        near vertical and near horizontal. Its rate of change along the
+        wellbore jumps at each station, so a separation factor built on it is
+        continuous but has a kink at a station. With ``dp_basis='min_curve'`` the
+        stations take the minimum-curvature basis and the interior keeps the
+        balanced-tangential partial step. References: Corcutt (2026), An Exact
+        Continuous Interior Ellipse of Uncertainty for Minimum-Curvature
+        Wellbore Surveys, version 1.1, Equations (2)-(5),
+        doi:10.5281/zenodo.24726315 (the blend); Corcutt (2026),
+        Minimum-Curvature Position Sensitivities for the Wellbore Survey Error
+        Model, Sections 2.3 and 2.6, doi:10.5281/zenodo.24721741 (the basis).
+
         For an interior point ``q`` at arc-fraction ``f`` on leg ``[i, i+1]``,
-        station ``i`` and station ``i+1`` both drive the partial leg (via the
-        minimum-curvature arc), so the interior propagates BOTH: the own weight
+        station ``i`` and station ``i+1`` both drive the partial leg, so the
+        interior propagates BOTH: the own weight
         ``drk(i->q)`` (far station) AND station i's out-leg coupling
         ``drkplus1(i->q)`` (near station). This is exact at BOTH ends -- the
         own-only form (drk alone) is exact at f->1 but drops the coupling and
@@ -738,6 +819,12 @@ class ErrorModel():
         remaining ring-fenced term (:meth:`_interior_prep` class ``"linear"``)
         uses linear covariance interpolation. Reproduces the
         stored ``cov_NEV[i+1]`` at ``f -> 1`` to machine precision.
+
+        On the first leg from a surface station only that station's depth
+        error couples into the leg, as in the station vectors. A source that
+        takes the ISCWSA vertical-hole substitute at either station of a leg
+        (Rev 5.13 Sec 11.5) is interpolated linearly between its station
+        covariances on that leg, exact at both stations.
 
         INTERIOR ACCURACY IS GEOMETRY-DEPENDENT — do not read "exact at both
         ends" as "accurate throughout". Both this boundary-anchored form and
@@ -795,6 +882,16 @@ class ErrorModel():
             partial-leg weights would return a plausible matrix for a depth that
             was never surveyed.
         """
+        return self._interior_cov(md)
+
+    def _interior_cov(self, md, per_source=False):
+        """The body of :meth:`cov_nev_at`. With ``per_source`` it returns, in
+        place of the summed covariance, ``(terms, tie)``: ``terms`` maps each
+        source to ``("vec", v)``, its correlated NEV vector at ``md`` (a
+        systematic standard source), or ``("cov", c)``, its (3, 3) covariance
+        there (every other source); ``tie`` is the first station's
+        uncorrelated term. Their sum is the covariance :meth:`cov_nev_at`
+        returns, before symmetrisation."""
         smd, sinc, sazi = self.survey_rad.T
         if not smd[0] <= md <= smd[-1]:
             raise ValueError(
@@ -837,8 +934,10 @@ class ErrorModel():
         # through the partial-leg weights, so `E @ J` is `dd*D + di*I + da*A`
         # for every source in one product.
         st = self._interior_stacks()
-        J = np.stack((dd, di, da))                   # drk(i->q),      (3, 3)
-        Jp = np.stack((pd, pi_, pa))                 # drkplus1(i->q), (3, 3)
+        # rows are NEV vectors in true north; turned to the position frame of
+        # the stored per-source vectors they are combined with
+        J = self._to_position_frame(np.stack((dd, di, da)))      # drk(i->q)
+        Jp = self._to_position_frame(np.stack((pd, pi_, pa)))    # drkplus1(i->q)
         E_i, E_j = st["e_DIA"][:, i], st["e_DIA"][:, i + 1]
         if i == 0 and not self._first_station_is_root:
             # A NON-surface tie station (md[0] != 0) is a fixed origin whose
@@ -854,34 +953,84 @@ class ErrorModel():
             # first leg is already station-exact without this adjustment. Zeroing
             # it there would REMOVE the seed and break exactness at station 1.
             E_i = np.zeros_like(E_i)
-        qi = E_i @ J                                 # drk(i->q) . e_DIA[i]
-        qj = E_j @ J                                 # drk(i->q) . e_DIA[i+1]
-        coup = E_i @ Jp                              # station-i partial coupling
+        # A station's azimuth error is carried to q as the lateral angle it
+        # is, sin(inc) * dA, and turned back to an azimuth at q's inclination:
+        # a weight with 1/sin(inc) (an x/y-axis term at a near-vertical
+        # station) is otherwise applied at q, where sin(inc_q) no longer
+        # cancels it. Exact at both ends; zero where q is vertical, as an
+        # azimuth error there moves nothing.
+        s_q = np.sin(inc_q)
+        r_i = np.sin(sinc[i]) / s_q if s_q > 0.0 else 0.0
+        r_j = np.sin(sinc[i + 1]) / s_q if s_q > 0.0 else 0.0
+        qi = (E_i * np.array([1.0, 1.0, r_i])) @ J   # drk(i->q) . e_DIA[i]
+        qj = (E_j * np.array([1.0, 1.0, r_j])) @ J   # drk(i->q) . e_DIA[i+1]
+        # station-i partial coupling. At a surface root only its depth seed
+        # couples: the station vectors never carry station 0's inclination or
+        # azimuth error onward (e_NEV[0] is zero and e_NEV_star[0] has no angle
+        # term). Coupled, a source with an inclination error at a vertical
+        # surface station (Rev4 XYM3, ABXY-TI1S) doubled its sigma at station 1.
+        E_c = E_i * np.array([1.0, 0.0, 0.0]) if i == 0 else E_i
+        coup = E_c @ Jp
         rand = st["random"]
+        # a source with a vertical-hole substitute at either end of this leg
+        # leaves the vector sums and is taken linearly between its station
+        # covariances (see _interior_stacks)
+        sub = st["subst"][:, i] | st["subst"][:, i + 1]
+        e_star_i, sig_i, cov_sub = st["e_NEV_star"][:, i], st["sigma_e_NEV"][:, i], 0.0
+        if sub.any():
+            keep = (~sub)[:, None]
+            qi, qj, coup = qi * keep, qj * keep, coup * keep
+            e_star_i, sig_i = e_star_i * keep, sig_i * keep
+            cs = st["cov_std"][sub]
+            cov_sub = (cs[:, i] + f * (cs[:, i + 1] - cs[:, i])).sum(axis=0)
+            rs = sub & rand                 # their share of the pre-summed part
+            si = st["e_NEV_star"][rs, i]
+            cov_sub = cov_sub - (st["cov_std"][rs, i]
+                                 - np.einsum('si,sj->sij', si, si)).sum(axis=0)
         # random: two INDEPENDENT measurements -> two outer products. The partial
         # q-own term splits (1-f)/f between stations i and i+1 (arc-tangent
         # Jacobian ~ f; exact at both ends, approximate in the interior). Both
         # endpoints recover cov_NEV[i]/[i+1] exactly. The query-independent
         # `cov_NEV - outer(e_NEV_star, e_NEV_star)` part is pre-summed.
-        g_i = st["e_NEV_star"][rand, i] + coup[rand] + (1.0 - f) * qi[rand]
+        g_i = e_star_i[rand] + coup[rand] + (1.0 - f) * qi[rand]
         g_j = f * qj[rand]
         # systematic / global / well / within_pad: correlated vector sum.
         sg = ((1.0 - f) * qi[~rand] + f * qj[~rand]
-              + st["sigma_e_NEV"][~rand, i] + coup[~rand])
-        cov = (
-            st["cov_random"][i]
-            + np.einsum('si,sj->ij', g_i, g_i)
-            + np.einsum('si,sj->ij', g_j, g_j)
-            + np.einsum('si,sj->ij', sg, sg)
-        )
+              + sig_i[~rand] + coup[~rand])
+        terms = {} if per_source else None
+        if per_source:
+            names = [nm for nm in self.errors.errors
+                     if classes[nm] == "standard"]
+            r_row = np.cumsum(rand) - 1          # row of a source in g_i / g_j
+            s_row = np.cumsum(~rand) - 1         # row of a source in sg
+            for k, nm in enumerate(names):
+                if sub[k]:
+                    c = st["cov_std"][k]
+                    terms[nm] = ("cov", c[i] + f * (c[i + 1] - c[i]))
+                elif rand[k]:
+                    a, b = g_i[r_row[k]], g_j[r_row[k]]
+                    e = st["e_NEV_star"][k, i]
+                    terms[nm] = ("cov", st["cov_std"][k, i] - np.outer(e, e)
+                                 + np.outer(a, a) + np.outer(b, b))
+                else:
+                    terms[nm] = ("vec", sg[s_row[k]])
+            cov = np.zeros((3, 3))
+        else:
+            cov = (
+                st["cov_random"][i] + cov_sub
+                + np.einsum('si,sj->ij', g_i, g_i)
+                + np.einsum('si,sj->ij', g_j, g_j)
+                + np.einsum('si,sj->ij', sg, sg)
+            )
         for name, src in self.errors.errors.items():
             cls = classes[name]
+            c = None
             if cls == "course_length":
-                enq = self._xcl_partial_enev(
+                enq = self._to_position_frame(self._xcl_partial_enev(
                     name, xcl_mag[name], tort, vlim,
                     sinc[i], azt[i], inc_q, azt_q, Lq
-                )
-                cov += src.cov_NEV[i] + np.outer(enq, enq)
+                ))
+                c = src.cov_NEV[i] + np.outer(enq, enq)
             elif cls == "own_only":
                 tdd, tdi, tda = self._partial_star_drk(
                     sinc[i], azt[i], inc_q, azt_q, Lq
@@ -890,18 +1039,25 @@ class ErrorModel():
                     sinc[i], azt[i], sinc[i + 1], azt[i + 1], seg
                 )
                 D, I, A = src.e_DIA[i + 1]
-                full = fdd * D + fdi * I + fda * A
+                full = self._to_position_frame(fdd * D + fdi * I + fda * A)
                 # e_NEV[i+1] minus its angle part is the lateral-direct floor
                 # (XCLA near vertical); it scales with the course length squared.
-                enq = (f * (tdd * D + tdi * I + tda * A)
+                enq = (f * self._to_position_frame(tdd * D + tdi * I + tda * A)
                        + f * f * (src.e_NEV[i + 1] - full))
-                cov += src.cov_NEV[i] + np.outer(enq, enq)
+                c = src.cov_NEV[i] + np.outer(enq, enq)
             elif cls == "linear":
-                cov += src.cov_NEV[i] + f * (src.cov_NEV[i + 1] - src.cov_NEV[i])
+                c = src.cov_NEV[i] + f * (src.cov_NEV[i + 1] - src.cov_NEV[i])
+            if c is not None:
+                if per_source:
+                    terms[name] = ("cov", c)
+                else:
+                    cov += c
         # the first station's own term carried uncorrelated: it acts over the
         # first half of the first leg and is whole beyond it
-        tie = self.errors.cov_NEV_tie
-        cov += tie * (min(1.0, 2.0 * f) ** 2 if i == 0 else 1.0)
+        tie = self.errors.cov_NEV_tie * (min(1.0, 2.0 * f) ** 2 if i == 0 else 1.0)
+        if per_source:
+            return terms, tie
+        cov += tie
         # A covariance is symmetric; enforce it against floating-point drift from
         # the outer-product sums so downstream (e.g. the Mahalanobis solve) sees
         # a clean symmetric matrix.
@@ -954,6 +1110,11 @@ class ErrorModel():
             if e_NEV is None:
                 e_NEV = self._e_NEV(e_DIA)
                 e_NEV_star = self._e_NEV_star(e_DIA)
+            # every vector arrives in true-north NEV (from _e_NEV, or built by
+            # the caller); this is the one place it is turned to the position
+            # frame
+            e_NEV = self._to_position_frame(e_NEV)
+            e_NEV_star = self._to_position_frame(e_NEV_star)
             if propagation in ('systematic', 'global', 'within_pad', 'well'):
                 # ``sigma_e_NEV`` stays the global systematic running sum (it
                 # is consumed by ``clearance.py``). When ``sections`` is given
