@@ -268,7 +268,7 @@ def test_f12_plan_reproduces_compass_covariance(ipm):
     r = EDMReader(VOLVE)
     hid = "AtCw9"
     h = r.headers[hid]
-    stations = sorted(r._def_stations[hid], key=lambda s: s["md"])
+    stations = sorted(r._stations_of(h), key=lambda s: s["md"])
     mag = [m for m in ipm.magnetics
            if m.get("wellbore_id") == h.wellbore_id][0]
     prog = r.programs[hid][0]
@@ -323,8 +323,8 @@ def test_f14_actual_composed_multi_tool_vs_compass(ipm):
 
     r = EDMReader(VOLVE)
     st = None
-    for hid, stations in r._def_stations.items():
-        h = r.headers[hid]
+    for h in r.survey_headers(kind="definitive"):
+        stations = r._stations_of(h)
         wb = r.wellbores.get(h.wellbore_id)
         if wb and wb.name == "F-14" and h.phase == "ACTUAL":
             st = sorted(stations, key=lambda s: s["md"])
@@ -393,8 +393,8 @@ def test_f15d_ew_high_inc_no_lateral_underrun(ipm):
 
     r = EDMReader(VOLVE)
     st = None
-    for hid, stations in r._def_stations.items():
-        h = r.headers[hid]
+    for h in r.survey_headers(kind="definitive"):
+        stations = r._stations_of(h)
         wb = r.wellbores.get(h.wellbore_id)
         if wb and wb.name == "F-15D" and h.phase == "ACTUAL":
             st = sorted(stations, key=lambda s: s["md"])
@@ -604,8 +604,8 @@ def test_ipm_gyro_earth_rate_is_horizontal(ipm):
     from welleng.exchange.edm_stream import EDMReader, FEET_TO_METERS as F
 
     r = EDMReader(VOLVE)
-    for hid, stations in r._def_stations.items():
-        h = r.headers[hid]
+    for h in r.survey_headers(kind="definitive"):
+        stations = r._stations_of(h)
         wb = r.wellbores.get(h.wellbore_id)
         if wb and wb.name == "F-15D" and h.phase == "ACTUAL":
             st = sorted(stations, key=lambda s: s["md"])
@@ -733,8 +733,8 @@ def test_f15d_lateral_within_3pct_of_compass(ipm):
     from welleng.exchange.edm_stream import EDMReader, FEET_TO_METERS
     r = EDMReader(VOLVE)
     st = header = None
-    for hid, stations in r._def_stations.items():
-        h = r.headers[hid]
+    for h in r.survey_headers(kind="definitive"):
+        stations = r._stations_of(h)
         wb = r.wellbores.get(h.wellbore_id)
         if wb and wb.name == "F-15D" and h.phase == "ACTUAL":
             st, header = sorted(stations, key=lambda s: s["md"]), h
@@ -786,8 +786,8 @@ def _f15d_actual(ipm):
     from welleng.exchange.edm_stream import EDMReader, FEET_TO_METERS
     r = EDMReader(VOLVE)
     st = header = well_id = None
-    for hid, stations in r._def_stations.items():
-        h = r.headers[hid]
+    for h in r.survey_headers(kind="definitive"):
+        stations = r._stations_of(h)
         wb = r.wellbores.get(h.wellbore_id)
         if wb and wb.name == "F-15D" and h.phase == "ACTUAL":
             st, header, well_id = sorted(stations, key=lambda s: s["md"]), h, wb.well_id

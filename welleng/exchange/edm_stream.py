@@ -494,6 +494,7 @@ class SurveyHeader:
     md_max: Optional[float] = None
     n_stations: int = 0
     raw: Dict[str, str] = field(default_factory=dict, repr=False)
+    well_id: str = ""  # the header's well; with wellbore_id it scopes header_id
 
 
 @dataclass
@@ -511,6 +512,8 @@ class ProgramInterval:
     md_base: Optional[float]
     sequence_no: Optional[int]
     tool: Optional[SurveyTool] = None
+    well_id: str = ""  # the program row's well
+    wellbore_id: str = ""  # the program row's wellbore (its definitive header's)
 
     def contains(self, md: float) -> bool:
         top = -np.inf if self.md_top is None else self.md_top
@@ -974,6 +977,13 @@ class Assembly:
     raw: Dict[str, str] = field(default_factory=dict, repr=False)
 
 
+def _scope(a: Dict[str, str], header_id: str) -> tuple:
+    """A row's survey header id scoped by its well and wellbore: EDM reuses
+    header ids across wellbores (a sidetrack carries copies of its parent's
+    surveys under the same ids)."""
+    return (a.get("well_id", ""), a.get("wellbore_id", ""), header_id)
+
+
 def _f(attrib: Dict[str, str], key: str) -> Optional[float]:
     v = attrib.get(key)
     if v is None or v == "":
@@ -1074,9 +1084,13 @@ class EDMReader:
         self.tools: Dict[str, SurveyTool] = {}
         self.headers: Dict[str, SurveyHeader] = {}  # raw + definitive by id
         # Complete header list -- EDM reuses survey_header_id across distinct
-        # surveys (a plan + actual + revisions can share an id), so the id-keyed
-        # dict above is lossy; this keeps every parsed header for survey_headers().
+        # surveys (a plan + actual + revisions can share an id, and a sidetrack
+        # carries copies of its parent's surveys under the same id), so the
+        # id-keyed dict above is lossy; this keeps every parsed header. Lookups
+        # go through _find_header, scoped by well and wellbore.
         self._all_headers: List[SurveyHeader] = []
+        self._headers_by_id: Dict[str, List[SurveyHeader]] = {}
+        self._wellbore_wells: Dict[str, set] = {}  # wellbore_id -> well ids
         self.programs: Dict[str, List[ProgramInterval]] = {}  # by def hdr id
         self._tool_terms: Dict[str, List[ToolTerm]] = {}  # by survey_tool_id
         self._magnetics: Dict[str, List[Magnetics]] = {}  # by wellbore_id
@@ -1110,9 +1124,11 @@ class EDMReader:
         self._fluid_temp: Dict[tuple, FluidRheologyPoint] = {}  # by (fluid_id, temp_id)
         self._fann: Dict[tuple, List[tuple]] = {}             # by (fluid_id, temp_id)
 
-        # station records grouped by header id (parsed floats)
-        self._raw_stations: Dict[str, List[dict]] = {}
-        self._def_stations: Dict[str, List[dict]] = {}
+        # station records grouped by (well_id, wellbore_id, header id), parsed
+        self._raw_stations: Dict[tuple, List[dict]] = {}
+        self._def_stations: Dict[tuple, List[dict]] = {}
+        # program intervals by (well_id, wellbore_id, def header id)
+        self._programs: Dict[tuple, List[ProgramInterval]] = {}
 
         # name -> id lookups (built after sweep)
         self.wellbore_name_to_id: Dict[str, str] = {}
@@ -1142,6 +1158,10 @@ class EDMReader:
             elif tag == "CD_WELL":
                 self.wells[a["well_id"]] = a
             elif tag == "CD_WELLBORE":
+                self._wellbore_wells.setdefault(a["wellbore_id"], set()).add(
+                    a.get("well_id", ""))
+                if a["wellbore_id"] in self.wellbores:
+                    continue  # id reused by another well: refused on lookup
                 self.wellbores[a["wellbore_id"]] = Wellbore(
                     wellbore_id=a["wellbore_id"],
                     name=a.get("wellbore_name", a["wellbore_id"]),
@@ -1193,9 +1213,10 @@ class EDMReader:
                     md_min=_f(a, "md_min"),
                     md_max=_f(a, "md_max"),
                     raw=a,
+                    well_id=a.get("well_id", ""),
                 )
-                self.headers[a["survey_header_id"]] = h  # id-keyed (lossy, joins)
-                self._all_headers.append(h)               # complete (no dedup)
+                self.headers[a["survey_header_id"]] = h  # id-keyed (lossy)
+                self._add_header(h)                       # complete (no dedup)
             elif tag == "DP_TOOL_TERM":
                 self._tool_terms.setdefault(a["survey_tool_id"], []).append(
                     ToolTerm(
@@ -1223,19 +1244,24 @@ class EDMReader:
                     tie_survey_header_id=a.get("tie_survey_header_id"),
                     survey_tool_id=a.get("survey_tool_id"),
                     raw=a,
+                    well_id=a.get("well_id", ""),
                 )
                 self.headers[a["def_survey_header_id"]] = h
-                self._all_headers.append(h)
+                self._add_header(h)
             elif tag == "CD_SURVEY_PROGRAM":
                 did = a.get("def_survey_header_id")
-                self.programs.setdefault(did, []).append(ProgramInterval(
+                iv = ProgramInterval(
                     def_survey_header_id=did,
                     survey_header_id=a.get("survey_header_id"),
                     survey_tool_id=a.get("survey_tool_id"),
                     md_top=_f(a, "md_top"),
                     md_base=_f(a, "md_base"),
                     sequence_no=_i(a, "sequence_no"),
-                ))
+                    well_id=a.get("well_id", ""),
+                    wellbore_id=a.get("wellbore_id", ""),
+                )
+                self.programs.setdefault(did, []).append(iv)
+                self._programs.setdefault(_scope(a, did), []).append(iv)
             elif tag == "CD_PORE_PRESSURE_GROUP":
                 self._pp_groups[a["pore_pressure_group_id"]] = a
             elif tag == "CD_PORE_PRESSURE":
@@ -1406,7 +1432,7 @@ class EDMReader:
                     (_f(a, "rpm"), _f(a, "deflection")))
             elif tag == "CD_SURVEY_STATION":
                 self._raw_stations.setdefault(
-                    a["survey_header_id"], []
+                    _scope(a, a["survey_header_id"]), []
                 ).append({
                     "md": _f(a, "md"), "inc": _f(a, "inclination"),
                     "azi": _f(a, "azimuth"), "tvd": _f(a, "tvd"),
@@ -1417,7 +1443,7 @@ class EDMReader:
                 })
             elif tag == "CD_DEFINITIVE_SURVEY_STATION":
                 self._def_stations.setdefault(
-                    a["def_survey_header_id"], []
+                    _scope(a, a["def_survey_header_id"]), []
                 ).append({
                     "md": _f(a, "md"), "inc": _f(a, "inclination"),
                     "azi": _f(a, "azimuth"), "tvd": _f(a, "tvd"),
@@ -1437,11 +1463,8 @@ class EDMReader:
                 })
 
         # finalise: station counts, name lookups, resolve program tools
-        for hid, header in self.headers.items():
-            if header.kind == "raw":
-                header.n_stations = len(self._raw_stations.get(hid, []))
-            else:
-                header.n_stations = len(self._def_stations.get(hid, []))
+        for header in self._all_headers:
+            header.n_stations = len(self._stations_of(header))
         for wb in self.wellbores.values():
             self.wellbore_name_to_id[wb.name] = wb.wellbore_id
         for intervals in self.programs.values():
@@ -1452,7 +1475,7 @@ class EDMReader:
                 # F-12, whose program interval carries no survey_tool_id).
                 tool_id = iv.survey_tool_id
                 if tool_id is None:
-                    hdr = self.headers.get(iv.survey_header_id)
+                    hdr = self._program_header(iv)
                     tool_id = hdr.survey_tool_id if hdr else None
                 if tool_id is not None:
                     iv.tool = self.tools.get(tool_id)
@@ -1462,10 +1485,84 @@ class EDMReader:
                 self._assembly_comps.get(aid, []),
                 key=lambda c: c.sequence_no or 0)
 
+    # -- header scope ----------------------------------------------------------
+    def _add_header(self, h: SurveyHeader) -> None:
+        self._all_headers.append(h)
+        self._headers_by_id.setdefault(h.header_id, []).append(h)
+
+    def _stations_of(self, header: SurveyHeader) -> List[dict]:
+        """The header's station rows: those in its well and wellbore, else
+        rows that name no well (or neither well nor wellbore) for its id."""
+        bucket = self._raw_stations if header.kind == "raw" else self._def_stations
+        for key in ((header.well_id, header.wellbore_id, header.header_id),
+                    ("", header.wellbore_id, header.header_id),
+                    ("", "", header.header_id)):
+            if key in bucket:
+                return bucket[key]
+        return []
+
+    def _find_header(
+        self, header_id: Optional[str], kind: Optional[str] = None,
+        well_id: Optional[str] = None, wellbore_id: Optional[str] = None,
+    ) -> Optional[SurveyHeader]:
+        """The header ``header_id`` refers to, from a row in ``(well_id,
+        wellbore_id)``: the one in that wellbore, else in the nearest wellbore
+        up its sidetrack chain (a sidetrack's surveys and programs refer to
+        its parents' surveys, and carry copies under the same ids), else the
+        only one in that well, else the only one in the file. ``None`` when
+        there is none; a ``LookupError`` naming the wellbores when more than
+        one remains at the first level that has any."""
+        if not header_id:
+            return None
+        found = [h for h in self._headers_by_id.get(header_id, ())
+                 if kind is None or h.kind == kind]
+        well = well_id or ""
+        levels = []
+        seen = set()
+        wbid = wellbore_id
+        while wbid and wbid not in seen:   # own wellbore, then its parents
+            seen.add(wbid)
+            levels.append([h for h in found
+                           if h.well_id == well and h.wellbore_id == wbid])
+            wb = self.wellbores.get(wbid)
+            wbid = wb.parent_wellbore_id if wb is not None else None
+        levels.append([h for h in found if well_id and h.well_id == well_id])
+        levels.append(found)
+        for scope in levels:
+            if len(scope) == 1:
+                return scope[0]
+            if len(scope) > 1:
+                where = sorted(f"{h.well_id}/{h.wellbore_id} ({h.kind})"
+                               for h in scope)
+                raise LookupError(
+                    f"survey header id {header_id!r} is ambiguous: it is in "
+                    f"{', '.join(where)}"
+                )
+        return None
+
+    def _program_header(self, iv: ProgramInterval) -> Optional[SurveyHeader]:
+        """The raw header a program interval runs (it may be in a parent
+        wellbore of the interval's own)."""
+        return self._find_header(iv.survey_header_id, "raw",
+                                 iv.well_id, iv.wellbore_id)
+
+    def _tie_header(self, header: SurveyHeader) -> Optional[SurveyHeader]:
+        """The header ``header`` ties on to, in the wellbore its row names
+        (``tie_wellbore_id``) where it names one."""
+        return self._find_header(
+            header.tie_survey_header_id, None, header.well_id,
+            header.raw.get("tie_wellbore_id") or header.wellbore_id)
+
     # -- lookups -------------------------------------------------------------
     def _resolve_wellbore(self, wellbore) -> Wellbore:
         if isinstance(wellbore, Wellbore):
             return wellbore
+        if len(self._wellbore_wells.get(wellbore, ())) > 1:
+            raise LookupError(
+                f"wellbore id {wellbore!r} is used by more than one well "
+                f"({', '.join(sorted(self._wellbore_wells[wellbore]))}); "
+                f"pass a Wellbore"
+            )
         if wellbore in self.wellbores:
             return self.wellbores[wellbore]
         if wellbore in self.wellbore_name_to_id:
@@ -1746,7 +1843,7 @@ class EDMReader:
         out: List[SurveyRun] = []
         for intervals in self.programs.values():
             for iv in intervals:
-                hdr = self.headers.get(iv.survey_header_id)
+                hdr = self._program_header(iv)
                 wbid = hdr.wellbore_id if hdr else ""
                 if wb_id is not None and wbid != wb_id:
                     continue
@@ -2078,8 +2175,10 @@ class EDMReader:
         phase : str, optional
             ``PLAN`` / ``ACTUAL`` / ``PROTOTYPE``. Default ``"ACTUAL"``.
         header_id : str, optional
-            Select a specific header. If omitted, the header with the most
-            stations (matching ``kind``/``phase``) is used.
+            Select a specific header of this wellbore (``phase`` is then not
+            used; ``kind`` chooses between a raw and a definitive header that
+            share the id). If omitted, the header with the most stations
+            (matching ``kind``/``phase``) is used.
 
         Returns
         -------
@@ -2087,9 +2186,17 @@ class EDMReader:
         """
         wb = self._resolve_wellbore(wellbore)
         if header_id is not None:
-            header = self.headers.get(header_id)
-            if header is None:
-                raise KeyError(f"unknown survey header: {header_id!r}")
+            own = [h for h in self._headers_by_id.get(header_id, ())
+                   if h.well_id == wb.well_id
+                   and h.wellbore_id == wb.wellbore_id]
+            if len(own) > 1:
+                own = [h for h in own if h.kind == kind]
+            if len(own) != 1:
+                raise KeyError(
+                    f"no single survey header {header_id!r} (kind={kind}) in "
+                    f"wellbore {wb.name!r}"
+                )
+            header = own[0]
         else:
             candidates = self.survey_headers(wb, kind=kind, phase=phase)
             if not candidates:
@@ -2125,11 +2232,13 @@ class EDMReader:
         self, header: SurveyHeader
     ) -> List[SurveyStation]:
         records = sorted(
-            self._def_stations.get(header.header_id, []),
+            self._stations_of(header),
             key=lambda r: (r["md"] if r["md"] is not None else np.inf),
         )
         intervals = sorted(
-            self.programs.get(header.header_id, []),
+            self._programs.get(
+                (header.well_id, header.wellbore_id, header.header_id))
+            or self._programs.get(("", "", header.header_id), []),
             key=lambda iv: (
                 iv.sequence_no if iv.sequence_no is not None else 0
             ),
@@ -2155,7 +2264,7 @@ class EDMReader:
 
     def _assemble_raw(self, header: SurveyHeader) -> List[SurveyStation]:
         records = sorted(
-            self._raw_stations.get(header.header_id, []),
+            self._stations_of(header),
             key=lambda r: (r["md"] if r["md"] is not None else np.inf),
         )
         # ACTUAL raw headers may carry a single tool for the whole survey.
@@ -2194,23 +2303,25 @@ class EDMReader:
     def tie_chain(self, header) -> List[SurveyHeader]:
         """Return the tie-on header chain, root-first, ending at ``header``.
 
-        Follows ``tie_survey_header_id``. No mutable default argument; cycle
-        guarded.
+        Follows ``tie_survey_header_id``, in the wellbore the row names in
+        ``tie_wellbore_id`` where it names one, else its own wellbore, else its
+        well. Cycle guarded. A header id given as a string must be unique in
+        the file (``LookupError`` naming its wellbores otherwise); pass the
+        :class:`SurveyHeader` for an id that several wellbores share.
         """
         if isinstance(header, SurveyHeader):
             hdr: Optional[SurveyHeader] = header
         else:
-            hdr = self.headers.get(header)
+            hdr = self._find_header(header)
             if hdr is None:
                 raise KeyError(f"unknown survey header: {header!r}")
         chain: List[SurveyHeader] = []
         seen = set()
         current = hdr
-        while current is not None and current.header_id not in seen:
+        while current is not None and id(current) not in seen:
             chain.append(current)
-            seen.add(current.header_id)
-            tid = current.tie_survey_header_id
-            current = self.headers.get(tid) if tid else None
+            seen.add(id(current))
+            current = self._tie_header(current)
         chain.reverse()
         return chain
 
