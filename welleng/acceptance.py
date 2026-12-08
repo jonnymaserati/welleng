@@ -26,6 +26,7 @@ critical floor (raise it), never loosen it below the mandatory ``SF = 1``.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 from typing import Optional
 
@@ -116,18 +117,28 @@ class AcceptanceCriteria:
     def with_operator_floor(self, sf_min: float) -> "AcceptanceCriteria":
         """A tightened copy whose critical floor is ``sf_min``.
 
-        An override may only TIGHTEN: ``sf_min`` below the mandatory ``SF = 1``
-        is refused, because more-conservative local regulation takes precedence
-        over the standard but nothing may drop below its mandatory minimum.
+        An override may only TIGHTEN, relative to this criterion's current floor:
+        ``sf_min`` below ``self.sf_critical`` is refused, so a chain of overrides
+        never loosens one already tightened (start again from :meth:`standard`
+        for a different floor). The current floor is never below the mandatory
+        ``SF = 1``, because more-conservative local regulation takes precedence
+        over the standard but nothing may drop below its mandatory minimum. A
+        non-finite ``sf_min`` (NaN or infinite) is refused.
         """
-        if sf_min < SF_CRITICAL:
+        sf_min = float(sf_min)
+        if not math.isfinite(sf_min):
             raise ValueError(
-                f"an operator floor may only TIGHTEN the standard: {sf_min} is "
-                f"below the mandatory SF = {SF_CRITICAL}. More-conservative local "
-                f"regulation takes precedence, but nothing may sit below SF = 1."
+                f"an operator floor must be a finite separation factor, got {sf_min}"
+            )
+        if sf_min < self.sf_critical:
+            raise ValueError(
+                f"an operator floor may only TIGHTEN: {sf_min} is below the current "
+                f"floor SF = {self.sf_critical} (the standard's mandatory minimum "
+                f"is SF = {SF_CRITICAL}). More-conservative local regulation takes "
+                f"precedence; nothing loosens a floor already set."
             )
         return replace(
-            self, sf_critical=float(sf_min), operator_override=True,
+            self, sf_critical=sf_min, operator_override=True,
             source=f"{_SOURCE}; operator floor SF >= {sf_min}",
         )
 
@@ -136,9 +147,13 @@ class AcceptanceCriteria:
 
         Bands, checked in order so an operator floor above the review threshold
         still behaves: ``sf < sf_critical`` -> CRITICAL; ``sf > sf_exclude`` ->
-        EXCLUDE; ``sf < sf_review`` -> REVIEW; else ACCEPTABLE.
+        EXCLUDE; ``sf < sf_review`` -> REVIEW; else ACCEPTABLE. ``-inf`` (an
+        overlap with no uncertainty) is CRITICAL and ``+inf`` is EXCLUDE; NaN is
+        refused with ``ValueError``, since no band can be assigned to it.
         """
         sf = float(sf)
+        if math.isnan(sf):
+            raise ValueError("cannot classify a separation factor of NaN")
         if sf < self.sf_critical:
             band, action = CRITICAL, (
                 "critical -- below the mandatory separation; STOP DRILLING for "
