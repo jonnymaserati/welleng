@@ -878,14 +878,41 @@ def solve_clc_2d(p1, t1, p4, t4, R1, R2=None, return_all=False):
 
 
 def _max_radius_2d(p1, t1, p4, t4, ratio):
-    """Maximum radius for the parallel-tangent (|mu|=1) case, via the 2D solver.
+    """Maximum radius for the parallel-tangent (|mu|=1) case.
 
-    The general form carries a 1/sqrt(1-mu^2) and is singular here, so bisect the
-    feasibility edge: the largest R for which the planar solve has a solution with
-    both arc doglegs <= pi (``solve_clc_2d`` also returns >pi loops, so filter).
+    The general form carries a 1/sqrt(1-mu^2) and is singular here.
+
+    Parallel, same direction (``mu = +1``): with the target ``a = dp.t1`` ahead
+    and ``h`` to the side, the edge is the S-shaped biarc, two opposite arcs of
+    equal dogleg ``alpha = 2 atan2(h, a)``, closing where
+    ``(R1 + R2)(sin alpha, 1 - cos alpha) = (a, h)``:
+    ``R1 = (a^2 + h^2) / (2 h (1 + ratio))``. A target on the entry tangent
+    ahead (``h = 0``) is reached by a straight hold at every radius:
+    ``radius = inf``. A target level with or behind the kickoff (``a <= 0``) is
+    reached only with doglegs of exactly ``pi``, which a minimum-curvature
+    station pair cannot represent: ``None``.
+
+    Antiparallel (``mu = -1``): bisect the feasibility edge -- the largest R for
+    which the planar solve has a solution with both arc doglegs <= pi
+    (``solve_clc_2d`` also returns >pi loops, so filter) -- after growing the
+    upper bracket until it is infeasible.
     """
     pi = np.pi + 1e-9
-    L = float(np.linalg.norm(np.asarray(p4, float) - np.asarray(p1, float)))
+    t1a = np.asarray(t1, float)
+    dp = np.asarray(p4, float) - np.asarray(p1, float)
+    L = float(np.linalg.norm(dp))
+    if float(t1a @ np.asarray(t4, float)) > 0:          # parallel, same direction
+        a = float(dp @ t1a)
+        h = float(np.linalg.norm(dp - a * t1a))
+        if a <= 0:
+            return None
+        if h <= 1e-12 * L:                               # straight ahead
+            return dict(radius=np.inf, radius2=np.inf, beta=a, alpha1=0.0,
+                        alpha2=0.0, total_md=a)
+        R = (a * a + h * h) / (2.0 * h * (1.0 + ratio))
+        alpha = 2.0 * float(np.arctan2(h, a))
+        return dict(radius=R, radius2=ratio * R, beta=0.0, alpha1=alpha,
+                    alpha2=alpha, total_md=(1.0 + ratio) * R * alpha)
 
     def feas(R):
         return [s for s in solve_clc_2d(p1, t1, p4, t4, R, ratio * R, return_all=True)
@@ -894,13 +921,18 @@ def _max_radius_2d(p1, t1, p4, t4, ratio):
     lo, hi = 1e-3 * L, 5.0 * L
     if not feas(lo):
         return None
-    if not feas(hi):                                     # edge lies in (lo, hi)
-        for _ in range(60):
-            mid = 0.5 * (lo + hi)
-            if feas(mid):
-                lo = mid
-            else:
-                hi = mid
+    for _ in range(60):                                  # grow until infeasible
+        if not feas(hi):
+            break
+        lo, hi = hi, 2.0 * hi
+    else:
+        return None
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        if feas(mid):
+            lo = mid
+        else:
+            hi = mid
     R = lo                                               # largest feasible R found
     sols = feas(R)
     if not sols:
@@ -936,15 +968,21 @@ def max_radius(p1, t1, p4, t4, ratio=1.0):
     dict or None
         ``radius`` (R1), ``radius2`` (R2), ``beta`` (0.0), ``alpha1``, ``alpha2``
         (biarc doglegs, radians) and ``total_md``; ``None`` if no feasible biarc
-        exists (the target is unreachable under the ``pi`` constraint).
+        exists (the target is unreachable under the ``pi`` constraint). A target
+        straight ahead on parallel tangents is reached at every radius:
+        ``radius`` and ``radius2`` are ``inf``, ``beta`` is the distance and the
+        doglegs are 0. On parallel tangents a target level with or behind the
+        kickoff is reached only with doglegs of exactly ``pi``, which a
+        minimum-curvature station pair cannot represent, so it returns ``None``.
 
     Notes
     -----
     Closed-form CONDITION of Sawaryn (2021, SPE-204111-PA) -- the roots of c0 --
     located by a bracketing scan plus Brent, so the condition is analytic but its
     solution is not iteration-free. Parallel
-    tangents (``|mu| = 1``) — where the general form is singular — are handled by a
-    2D feasibility bisection (:func:`solve_clc_2d`). See :func:`solve_clc` for the
+    tangents (``|mu| = 1``), where the general form is singular, take the
+    closed-form S-curve edge (same direction) or a 2D feasibility bisection
+    (antiparallel, :func:`solve_clc_2d`). See :func:`solve_clc` for the
     general (fixed-design-radius) solve.
     """
     mu = float(np.asarray(t1, float) @ np.asarray(t4, float))
