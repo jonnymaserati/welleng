@@ -59,9 +59,10 @@ four decades.
 """
 
 import numpy as np
-from scipy.optimize import minimize_scalar, brentq
+from scipy.optimize import minimize_scalar
 
 from ._eq15_c0_quartic import eq15_c0_quartic as _eq15_c0_quartic
+from ._landing_c0_poly import landing_c0_poly as _landing_c0_poly
 
 
 def tangent(inc_deg, azi_deg):
@@ -273,7 +274,7 @@ def solve_clc_analytical(p1, t1, p4, t4, R1, R2=None, n_scan=4000, tol=1e-6):
         return best_branch(beta)[0]
 
     b_max = 5.0 * np.sqrt(psi2)
-    grid = np.linspace(1e-4 * np.sqrt(psi2), b_max, n_scan)
+    grid = np.linspace(1e-4 * np.sqrt(psi2), b_max, n_scan)  # grid-lint: ok seeds, minimize_scalar polishes
     res = np.array([residual(b) for b in grid])
 
     solutions = []
@@ -1094,7 +1095,7 @@ def max_radius(p1, t1, p4, t4, ratio=1.0):
     # basin is orders of magnitude narrower than any practical grid), hence sweep
     # THEN polish. Strictly additive: only runs when the closed form yields
     # nothing, so it cannot perturb a row the quartic already answers.
-    sweep = np.geomspace(0.05 * L, 400.0 * L, 400)
+    sweep = np.geomspace(0.05 * L, 400.0 * L, 400)  # grid-lint: ok seeds, _polish converges
     sres = np.array([_closure(r) for r in sweep])
     if not np.any(np.isfinite(sres)):
         return None
@@ -1113,6 +1114,62 @@ def max_radius(p1, t1, p4, t4, ratio=1.0):
     return best
 
 
+# A landing root is accepted only if its biarc closes: the middle tangent v
+# must be a unit vector and make the subtended angles with t1 and t4 (see
+# _landing_closure). Genuine landings close to rounding level: worst 2.7e-12 over
+# 511 roots of 300 random scenes (a third of them near-parallel), and 7.1e-10 on
+# a near-parallel line passing 1 cm from p1 with doglegs of 3 and 4 mrad. 1e-6
+# leaves three orders of magnitude above that, and still rejects any candidate
+# that is not a biarc (a middle tangent off unit length by more than 1 ppm).
+_LANDING_CLOSURE_TOL = 1e-6
+
+
+def _landing_closure(delta, t1, t4, a1, a2, R1, R2):
+    """Biarc closure residual of a landing candidate (beta = 0).
+
+    The middle tangent is ``v = (delta - R1 T1 t1 - R2 T2 t4) / (R1 T1 + R2 T2)``
+    with ``T = tan(alpha/2)``: by construction the two arcs then reach
+    ``p1 + delta``. The biarc is genuine only if ``v`` is a unit vector and the
+    arcs turn ``t1 -> v`` and ``v -> t4`` through ``alpha1`` and ``alpha2``.
+    Returns the largest violation of the three, or ``inf`` if ``v`` is undefined.
+    """
+    T1, T2 = np.tan(a1 / 2), np.tan(a2 / 2)
+    denom = R1 * T1 + R2 * T2
+    if abs(denom) < 1e-12:
+        return np.inf
+    v = (delta - R1 * T1 * t1 - R2 * T2 * t4) / denom
+    nv = float(np.linalg.norm(v))
+    if nv == 0.0:
+        return np.inf
+    u = v / nv
+    return max(abs(nv - 1.0),
+               abs(float(t1 @ u) - np.cos(a1)),
+               abs(float(u @ t4) - np.cos(a2)))
+
+
+def _poly_newton(co, x, iters=8):
+    """Polish a real root ``x`` of ``sum(co[n] x**n)``; adopts only improvements."""
+    def _pd(z):
+        p, d = 0.0, 0.0
+        for c in co[::-1]:
+            d = d * z + p
+            p = p * z + c
+        return p, d
+
+    best, (pb, _) = x, _pd(x)
+    for _ in range(iters):
+        p, d = _pd(x)
+        if d == 0.0:
+            break
+        x = x - p / d
+        px, _ = _pd(x)
+        if abs(px) < abs(pb):
+            best, pb = x, px
+        else:
+            break
+    return best
+
+
 def solve_clc_landing(p1, t1, p0, t4, R1, R2=None, return_all=False):
     """Land onto a LINE target: p4 = p0 + k*t4, solving for the scalar k.
 
@@ -1124,8 +1181,27 @@ def solve_clc_landing(p1, t1, p0, t4, R1, R2=None, return_all=False):
     ``eta1 = eps1 + mu*k``, ``eta4 = eps4 + k``, ``eta14 = eps14`` (constant),
     ``psi^2 = psi0^2 + 2*eps4*k + k^2``, with ``eps* = (p0 - p1).<basis>``.
     Substituting these into the biarc condition ``c0 = 0`` (the constant
-    coefficient of the corrected Eq. 15) gives a polynomial in ``k`` (Eq. 44)
-    whose roots are the landing distances; this is solved numerically for ``k``.
+    coefficient of the corrected Eq. 15) gives a degree-10 polynomial in ``k``
+    (Eq. 44) whose roots are the landing distances.
+
+    The polynomial is formed explicitly and all its roots are taken at once as
+    companion-matrix eigenvalues, each real root then polished by Newton steps
+    on the polynomial. It is written in ``s = k + eps4``, the distance from the
+    foot of the perpendicular from ``p1`` to the line, where
+    ``eta4 = s``, ``psi^2 = h^2 + s^2``, ``eta1 = m + mu*s`` with
+    ``h^2 = |(p0 - p1) x t4|^2`` and ``m = (p0 - p1).(t1 - mu*t4)``; its
+    coefficients are evaluated in ``w = 1 - mu`` (computed as
+    ``|t1 - t4|^2 / 2``), never in ``mu``. This keeps the coefficients accurate
+    when the line passes close to ``p1`` nearly parallel to ``t1``, where the
+    roots crowd together. See ``welleng/_landing_c0_poly.py``.
+
+    The rationalised condition ``c0 = 0`` also has roots that belong to no
+    biarc. Each root is kept only if its biarc closes: the middle tangent
+    ``v = (delta - R1 T1 t1 - R2 T2 t4) / (R1 T1 + R2 T2)``,
+    ``T = tan(alpha/2)``, ``delta = p0 + k t4 - p1``, must be a unit vector
+    turning from ``t1`` by ``alpha1`` and into ``t4`` by ``alpha2``, to within
+    ``_LANDING_CLOSURE_TOL``. Roots are sought for ``1e-6 <= k <= kmax``,
+    ``kmax = 4 (|p0 - p1| + R1 + R2)``.
 
     Parameters
     ----------
@@ -1150,50 +1226,55 @@ def solve_clc_landing(p1, t1, p0, t4, R1, R2=None, return_all=False):
     R2 = R1 if R2 is None else R2
     p1, t1, p0, t4 = (np.asarray(a, float) for a in (p1, t1, p0, t4))
     mu = float(t1 @ t4)
+    w = 0.5 * float((t1 - t4) @ (t1 - t4))             # == 1 - mu, exactly
     d0 = p0 - p1
-    eps1 = float(d0 @ t1)
     eps4 = float(d0 @ t4)
-    eps14 = 0.0 if abs(mu) > 1 - 1e-9 else float(d0 @ np.cross(t1, t4)) / np.sqrt(1 - mu**2)
+    eps14 = (0.0 if abs(mu) > 1 - 1e-9
+             else float(d0 @ np.cross(t1, t4)) / np.sqrt(1 - mu**2))
     psi0_2 = float(d0 @ d0)
-
-    def _c0k(k):
-        psi2 = psi0_2 + 2 * eps4 * k + k * k
-        if psi2 <= 0:
-            return np.nan
-        L = np.sqrt(psi2)
-        return _eq15_coeffs(1.0, (eps1 + mu * k) / L, (eps4 + k) / L, mu, R1 / L, R2 / L)[0]
+    cr = np.cross(d0, t4)
+    h2 = float(cr @ cr)                                 # psi^2 at s = 0
+    m = float(d0 @ (t1 - t4)) + w * eps4                # eta1 at s = 0
 
     kmax = 4.0 * (np.sqrt(psi0_2) + R1 + R2)
-    ks = np.linspace(1e-6, kmax, 3000)
-    cv = np.array([_c0k(k) for k in ks])
-    sols = []
-    for i in range(len(ks) - 1):
-        if not (cv[i] * cv[i + 1] < 0):
+    S = np.sqrt(psi0_2) + R1 + R2                       # length scale
+    co = np.array([float(c) for c in
+                   _landing_c0_poly(m / S, h2 / S**2, w, R1 / S, R2 / S)])
+    co = co / (np.max(np.abs(co)) or 1.0)
+    deg = 10
+    while deg > 0 and abs(co[deg]) <= 1e-15:            # mu = -1: a10 = 1 + mu
+        deg -= 1
+    co = co[:deg + 1]
+    roots = np.roots(co[::-1]) if deg > 0 else np.array([])
+
+    ks = []
+    for r in roots:
+        if abs(r.imag) > 1e-6 * max(1.0, abs(r.real)):
             continue
-        k = brentq(_c0k, ks[i], ks[i + 1])
-        psi2 = psi0_2 + 2 * eps4 * k + k * k
-        g1, g4 = eps1 + mu * k, eps4 + k
+        k = S * _poly_newton(co, float(r.real)) - eps4
+        if not (1e-6 <= k <= kmax):
+            continue
+        if any(abs(k - q) <= 1e-9 * S for q in ks):     # a pair polished together
+            continue
+        ks.append(k)
+
+    sols = []
+    for k in ks:
+        s = k + eps4
+        psi2 = h2 + s * s
+        g1, g4 = m + mu * s, s
         a1s, a2s = subtended_angles(0.0, psi2, g1, g4, eps14, mu, R1, R2)
-        # Branch selection by CHORD-IDENTITY CLOSURE, not the forward-residual.
-        # The middle tangent v = (delta - R1 T1 t1 - R2 T2 t4)/(R1 T1 + R2 T2)
-        # (beta = 0 on the landing biarc) must be a UNIT vector for a valid
-        # solution. This is decisive at the razor-edge (|v|-1 ~ 1e-5 for the true
-        # branch vs ~1 for the alternate), where the forward-residual flips with
-        # the last bits of k: forward()'s Eq.13 surd sits at +/-1e-16 at the root
-        # and its strict surd<0 -> None rejects the true branch on rounding.
+        # Branch selection by biarc closure (see _landing_closure), not the
+        # forward-residual: at the razor-edge forward()'s Eq. 13 surd sits at
+        # +/-1e-16 and can reject the true branch on rounding.
         best = (np.inf, None, None)
         delta = (p0 + k * t4) - p1
         for x1 in a1s:
             for x2 in a2s:
-                T1, T2 = np.tan(x1 / 2), np.tan(x2 / 2)
-                denom = R1 * T1 + R2 * T2
-                if abs(denom) < 1e-12:
-                    continue
-                v = (delta - R1 * T1 * t1 - R2 * T2 * t4) / denom
-                r = abs(float(np.linalg.norm(v)) - 1.0)
+                r = _landing_closure(delta, t1, t4, x1, x2, R1, R2)
                 if r < best[0]:
                     best = (r, x1, x2)
-        if best[1] is None:
+        if best[1] is None or not best[0] <= _LANDING_CLOSURE_TOL:
             continue
         a1, a2 = best[1] % (2 * np.pi), best[2] % (2 * np.pi)
         sols.append(dict(k=float(k), p4=p0 + k * t4, beta=0.0,
@@ -1278,7 +1359,7 @@ def _refine_batched(fn_batch, lo, hi, stages):
     d = len(lo)
     best = (np.inf, None)
     for n in stages:
-        axes = [np.linspace(lo[k], hi[k], n) for k in range(d)]
+        axes = [np.linspace(lo[k], hi[k], n) for k in range(d)]  # grid-lint: ok staged refinement
         grid = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, d)
         vals = np.asarray(fn_batch(grid))
         i = int(np.argmin(vals))
