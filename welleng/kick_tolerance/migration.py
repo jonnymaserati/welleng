@@ -37,6 +37,8 @@ Modelling stance (safe-side, explicit)
     column, so the single bubble bounds the fracture risk.
   * Real-gas expansion via Boyle + Z + T from the bottom-hole state:
         V(P,T,Z) = V_bh * (P_bh * Z * T) / (P * Z_bh * T_bh).
+    P is ABSOLUTE in the gas law (gauge + ``P_ATM_PSI``); every pressure passed
+    in or returned is gauge.
     Z(P) is taken from the clean-room Hall & Yarborough (1973) methane backend
     (``gas_z.py``), so the bubble grows correctly as it rises. This is the
     dominant migration effect and it is modelled pressure-dependently.
@@ -100,6 +102,7 @@ except ImportError:  # flat-script / pytest-from-directory execution
 # out of a kick tolerance expressed in equivalent mud weights, but NOT out of an
 # absolute pressure or gradient -- see `ppg_to_gradient` and MAASP.
 G_PSI_PER_PPG_FT = 0.0521  # gravitational constant g [psi.ppg^-1.ft^-1]
+P_ATM_PSI = 14.7           # atmospheric pressure [psi]: gauge + P_ATM_PSI in the gas law
 
 # Below this pressure the Hall-Yarborough correlation leaves its validity band
 # (Ppr >~ 0.1); near-atmospheric gas is ~ideal, so we fall back to Z = 1.
@@ -793,6 +796,7 @@ def pressure_at_depth(
             f"gas_density_mode must be 'conservative' or 'exact', got {gas_density_mode!r}"
         )
     P_bh, T_bh_r, Z_bh, rho_gas_bh = gas_bh
+    P_bh_abs = P_bh + P_ATM_PSI                          # gas law takes absolute
     if temp_profile is None:
         temp_profile = geothermal          # geothermal is the default when supplied
     temp_fn = _as_temp_callable(temp_profile, T_bh_r)  # still None -> isothermal at T_bh
@@ -818,7 +822,7 @@ def pressure_at_depth(
         y_seed = 1.0e-3                                  # warm-start the H-Y Newton
         for k in range(n):
             dz = zs[k] - zs[k + 1]                       # +ve (going up)
-            Pk = max(Ps[k], 1.0)
+            Pk = max(Ps[k], 1.0) + P_ATM_PSI
             Tk = float(temp_fn(zs[k]))                    # local T at sub-step base
             if z_fn is None:
                 Zk, y_seed = _z_and_y_at(Pk, Tk, y_seed)  # seed next solve from this y
@@ -826,7 +830,7 @@ def pressure_at_depth(
                 Zk = float(z_fn(Pk, Tk))                  # real-gas provider (CoolProp)
             # rho(P,d) = rho_bh * P*Z_bh*T_bh / (P_bh*Z(P,T(d))*T(d)); the trailing
             # (T_bh/Tk) is EXACTLY 1.0 when isothermal -> old value bit-for-bit.
-            rho_local = rho_gas_bh * Pk * Z_bh / (P_bh * Zk) * (T_bh_r / Tk)
+            rho_local = rho_gas_bh * Pk * Z_bh / (P_bh_abs * Zk) * (T_bh_r / Tk)
             Ps[k + 1] = Ps[k] - rho_local * g * dz
         P_gt_exact = Ps[-1]
 
@@ -841,12 +845,13 @@ def pressure_at_depth(
             T_top = float(temp_fn(gas_top_tvd))    # local T at the gas top
             y_top = 1.0e-3                          # warm-start across the 3 refreshes
             for _ in range(3):
+                P_top_abs = P_top + P_ATM_PSI
                 if z_fn is None:
-                    Z_top, y_top = _z_and_y_at(P_top, T_top, y_top)
+                    Z_top, y_top = _z_and_y_at(P_top_abs, T_top, y_top)
                 else:
-                    Z_top = float(z_fn(P_top, T_top))
+                    Z_top = float(z_fn(P_top_abs, T_top))
                 # (T_bh/T_top) is EXACTLY 1.0 when isothermal -> old value bit-for-bit.
-                rho_top = rho_gas_bh * P_top * Z_bh / (P_bh * Z_top) * (T_bh_r / T_top)
+                rho_top = rho_gas_bh * P_top_abs * Z_bh / (P_bh_abs * Z_top) * (T_bh_r / T_top)
                 P_top = max(P_gb - rho_top * g * gas_len, 1.0)
             P_gt = P_gb - rho_top * g * gas_len  # >= exact P_gt (lighter column)
             # Linear profile inside the gas at the constant rho_top.
@@ -927,7 +932,8 @@ def _resolve_bh_state(gas_bh_state, bhp_psi):
     None (defaults to ``bhp_psi``); ``Z_bh`` / ``rho_gas_ppg`` may be None and
     are then COMPUTED by the clean-room Hall & Yarborough (1973) methane backend
     -- keeping the engine importable without CoolProp. ``T_bh_rankine`` is
-    required (no temperature profile is otherwise supplied).
+    required (no temperature profile is otherwise supplied). ``P_bh`` is gauge,
+    like ``bhp_psi``; Z and density are computed at ``P_bh + P_ATM_PSI``.
     """
     P_bh, T_bh_r, Z_bh, rho_gas = gas_bh_state
     if T_bh_r is None:
@@ -935,9 +941,9 @@ def _resolve_bh_state(gas_bh_state, bhp_psi):
     if P_bh is None:
         P_bh = bhp_psi
     if Z_bh is None:
-        Z_bh = hall_yarborough_z(P_bh, T_bh_r)
+        Z_bh = hall_yarborough_z(P_bh + P_ATM_PSI, T_bh_r)
     if rho_gas is None:
-        rho_gas = gas_density_ppg(P_bh, T_bh_r, Z_bh)
+        rho_gas = gas_density_ppg(P_bh + P_ATM_PSI, T_bh_r, Z_bh)
     return float(P_bh), float(T_bh_r), float(Z_bh), float(rho_gas)
 
 
@@ -1218,9 +1224,10 @@ def migrate(
         T_local = float(temp_fn(gas_top))  # local T at the representative (gas-top) depth
         gas_bottom, gas_len, gas_len_md = gas_top, 0.0, 0.0
         for _ in range(100):
-            Z = 1.0 if ideal_gas else _z_at(P_rep, T_local)
-            # V(P,T,Z) = V_bh * (P_bh*Z*T_local) / (P*Z_bh*T_bh); T_local=T_bh -> old.
-            V = influx_bbl_bh * (P_bh * Z * T_local) / (P_rep * Z_bh * T_bh_r)
+            P_abs = P_rep + P_ATM_PSI
+            Z = 1.0 if ideal_gas else _z_at(P_abs, T_local)
+            # V(P,T,Z) = V_bh * (P_bh*Z*T_local) / (P*Z_bh*T_bh), P absolute.
+            V = influx_bbl_bh * ((P_bh + P_ATM_PSI) * Z * T_local) / (P_abs * Z_bh * T_bh_r)
             gas_bottom, gas_len, gas_len_md = _fill_down(
                 gas_top, V, sections_sorted, bottom_tvd)
             P_new = float(pressure_at_depth(

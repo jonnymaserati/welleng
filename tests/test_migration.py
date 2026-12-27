@@ -201,10 +201,10 @@ def test_backend_computes_bh_state_when_none():
         bhp_psi=BHP, influx_bbl_bh=5.0, rho_mud_ppg=RHO_MUD,
         gas_bh_state=(BHP, 660.0, None, None), n_steps=50,
     )
-    z_expected = hall_yarborough_z(BHP, 660.0)
+    z_expected = hall_yarborough_z(BHP + 14.7, 660.0)      # gas law: absolute pressure
     assert res._ctx["Z_bh"] == pytest.approx(z_expected, rel=1e-9)
     assert res._ctx["rho_gas_ppg"] == pytest.approx(
-        gas_density_ppg(BHP, 660.0, z_expected), rel=1e-9
+        gas_density_ppg(BHP + 14.7, 660.0, z_expected), rel=1e-9
     )
 
 

@@ -198,8 +198,9 @@ def test_horizontal_open_hole_fills_along_the_md_not_the_tvd():
     r = analytical_kick_tolerance(with_md, pp, fp, **common)
     assert r.open_hole_unconstrained is True
     # MD-corrected bottom-hole influx that fills the 2000 ft MD open hole. NOT the
-    # 91.8 bbl (= 2000 * 0.0459) open-hole volumetric capacity.
-    assert r.max_influx_bbl == pytest.approx(21.044970703125, rel=1e-6)
+    # 91.8 bbl (= 2000 * 0.0459) open-hole volumetric capacity. A separate solve of
+    # the gas-top pressure balance with absolute pressure in the gas law gives 21.307.
+    assert r.max_influx_bbl == pytest.approx(21.3027099609375, rel=1e-6)
     assert r.max_influx_bbl < 91.8            # below the volumetric capacity (gas expands)
 
     # The march engine agrees with the closed form on the same along-hole geometry.
@@ -381,11 +382,11 @@ def test_a_well_that_cannot_be_shut_in_returns_zero():
     from welleng.kick_tolerance.analytical import max_influx_contained_at_surface
 
     sections = [WellSection(0.0, 6500.0, 0.0489, False), OPEN_HOLE]
-    mud_alone = COMMON["bhp_psi"] - 0.0521 * COMMON["rho_mud_ppg"] * 10500.0
+    case = dict(COMMON, bhp_psi=7000.0)        # the mud column leaves 435 psi at surface
+    mud_alone = case["bhp_psi"] - 0.0521 * case["rho_mud_ppg"] * 10500.0
 
     assert max_influx_contained_at_surface(
-        sections, burst_pressure_psi=max(mud_alone, 1.0) - 1.0,
-        bottom_tvd=10500.0, **COMMON
+        sections, burst_pressure_psi=mud_alone - 1.0, bottom_tvd=10500.0, **case
     ) == 0.0
 
 

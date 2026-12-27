@@ -88,11 +88,10 @@ from .gas_z import (
 # alongside migration.py's: two definitions of one physical constant, agreeing by
 # coincidence of maintenance, with nothing that would fail if one moved. Re-exported
 # below so `from welleng.kick_tolerance.core import G_PSI_PER_PPG_FT` still resolves.
-from .migration import G_PSI_PER_PPG_FT, ppg_to_gradient
+from .migration import G_PSI_PER_PPG_FT, P_ATM_PSI, ppg_to_gradient
 
 # --- Constants (public, oilfield units) -------------------------------------
 # G_PSI_PER_PPG_FT is imported from .migration above -- ONE definition, not two.
-P_ATM_PSI = 14.7               # atmospheric pressure P_atm [psi]
 _INC_CHANGE_TOL = 0.01         # from_survey: largest change of 1/cos(inc) over the open hole
 RANKINE_OFFSET = 460.0         # degF -> degR (paper convention; A back-solves
                                #               to ~241.2 with this offset)

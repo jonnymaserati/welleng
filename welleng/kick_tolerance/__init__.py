@@ -163,7 +163,9 @@ registry), the engine itself never converts. The canonical units are:
     --------------------  ----------  -----------------------------------------
     density / mud weight  ppg         rho_mud, rho_mud_ppg, rho_gas_s
     pressure (equiv. MW)  ppg         PP, kick_intensity, P_lot, pp/fp profiles
-    pressure (absolute)   psi         P_apl, bhp_psi, and all returned pressures
+    pressure (gauge)      psi         P_apl, bhp_psi, P_bh and the pressures returned;
+                                       the gas law adds 14.7 psi itself. A name in
+                                       ``_psia`` is absolute
     depth / length        ft          D_td, D_lot, section top/bottom, profile depths
                                        -- ALL depths are TRUE VERTICAL DEPTH (TVD)
     temperature           degF        T_s, T_td  (KickInputs)
