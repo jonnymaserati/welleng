@@ -93,6 +93,7 @@ from .migration import G_PSI_PER_PPG_FT, ppg_to_gradient
 # --- Constants (public, oilfield units) -------------------------------------
 # G_PSI_PER_PPG_FT is imported from .migration above -- ONE definition, not two.
 P_ATM_PSI = 14.7               # atmospheric pressure P_atm [psi]
+_INC_CHANGE_TOL = 0.01         # from_survey: largest change of 1/cos(inc) over the open hole
 RANKINE_OFFSET = 460.0         # degF -> degR (paper convention; A back-solves
                                #               to ~241.2 with this offset)
 
@@ -260,6 +261,16 @@ class KickInputs:
         passed through in ``params``. The survey is duck-typed — any object with
         ``interpolate_md(md) -> node`` exposing ``pos_nev`` and ``inc_deg`` works.
 
+        The closed form takes the shoe inclination for the whole bubble, so an
+        open hole whose inclination changes is refused: where ``1/cos(inc)`` at
+        any survey station between ``shoe_md`` and ``td_md``, or at ``td_md``,
+        differs from its value at the shoe by more than 1 %, a ``ValueError``
+        names the range. In a hole that drops from 45 degrees to vertical the
+        shoe inclination over-states the tolerable influx by 32 %. Such a well
+        is a case for :func:`~welleng.kick_tolerance.analytical_kick_tolerance`
+        on sections built by
+        :func:`~welleng.kick_tolerance.geometry.sections_from_architecture`.
+
         ``Node`` has no direct ``.tvd``; its position is ``pos_nev = [North, East,
         Vertical]`` (welleng NEV convention), so ``pos_nev[2]`` IS the TVD. This is
         the GLOBAL (datum-referenced, ``start_nev``-inclusive) TVD -- which is the
@@ -271,6 +282,20 @@ class KickInputs:
         """
         shoe = survey.interpolate_md(shoe_md)
         td = survey.interpolate_md(td_md)
+        mds = [float(m) for m in getattr(survey, "md", []) if shoe_md < m < td_md]
+        sec_shoe = 1.0 / cos(radians(float(shoe.inc_deg)))
+        incs = [float(survey.interpolate_md(m).inc_deg) for m in mds]
+        incs.append(float(td.inc_deg))
+        worst = max(abs(1.0 / cos(radians(i)) / sec_shoe - 1.0) for i in incs)
+        if worst > _INC_CHANGE_TOL:
+            raise ValueError(
+                f"the open-hole inclination runs from {min(incs + [float(shoe.inc_deg)]):.2f} "
+                f"to {max(incs + [float(shoe.inc_deg)]):.2f} deg between MD {shoe_md:g} "
+                f"and {td_md:g}; the closed form takes the shoe inclination for the "
+                f"whole bubble, which is {100 * worst:.1f} % off 1/cos(inc) here (limit "
+                f"{100 * _INC_CHANGE_TOL:g} %). Use analytical_kick_tolerance with "
+                "sections from sections_from_architecture."
+            )
         return cls(
             D_lot=float(shoe.pos_nev[2]),   # pos_nev = [N, E, TVD] -> [2] is TVD
             D_td=float(td.pos_nev[2]),
