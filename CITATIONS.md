@@ -31,22 +31,22 @@ If your work relies on a specific method, please **also** cite the relevant pape
 
 - **Gyro error-model validation** — Corcutt, J. (2026). *Reproducing the ISCWSA
   Gyro Error-Model Test Cases.* Zenodo.
-  [doi:10.5281/zenodo.20940515](https://doi.org/10.5281/zenodo.20940515)
+  [doi:10.5281/zenodo.20940514](https://doi.org/10.5281/zenodo.20940514)
 - **Anti-collision (exact Mahalanobis separation factor)** — Corcutt, J. (2026).
   *Making the Exact Wellbore Anti-Collision Boundary Practical.* Zenodo.
-  [doi:10.5281/zenodo.20976872](https://doi.org/10.5281/zenodo.20976872)
+  [doi:10.5281/zenodo.20976871](https://doi.org/10.5281/zenodo.20976871)
 - **Analytical curve-hold-curve point-to-target solver** — Corcutt, J. (2026).
   *An Open, Vectorized Closed-Form Solver for the 3D Curve-Hold-Curve
   Point-to-Target Problem.* Zenodo.
-  [doi:10.5281/zenodo.21130979](https://doi.org/10.5281/zenodo.21130979)
+  [doi:10.5281/zenodo.21130978](https://doi.org/10.5281/zenodo.21130978)
 - **Tortuosity index (non-independence + dimensionless form)** — Corcutt, J.
   (2026). *A Note on the Well Trajectory Tortuosity Index: Non-Independence of
   the Inclination–Azimuth Combination, and a Dimensionless Form.* Zenodo.
-  [doi:10.5281/zenodo.21206271](https://doi.org/10.5281/zenodo.21206271)
+  [doi:10.5281/zenodo.21206270](https://doi.org/10.5281/zenodo.21206270)
 - **Kick-tolerance engine (derivation, provenance, validation)** — Corcutt, J.
   (2026). *The welleng kick-tolerance engine: derivation, provenance and public
   validation against published methods.* Zenodo.
-  [doi:10.5281/zenodo.21412388](https://doi.org/10.5281/zenodo.21412388)
+  [doi:10.5281/zenodo.21412387](https://doi.org/10.5281/zenodo.21412387)
 - **ISCWSA extended-course-length (XCL) own-only recast** — Corcutt, J. (2026).
   *The ISCWSA Extended-Course-Length Error as an Own-Only Angle Error:
   Reconciling the Position-Direct Form with the Standard Measurement-Error
@@ -76,6 +76,10 @@ If your work relies on a specific method, please **also** cite the relevant pape
   *Aggregating Wellbore Collision Probability Along the Hole: Correlated
   Survey Errors and the Limits of Per-Station Accumulation.* Zenodo.
   [doi:10.5281/zenodo.24876928](https://doi.org/10.5281/zenodo.24876928)
+- **Error model without singularities** — Corcutt, J. (2026).
+  *The ISCWSA Error Model Without Singularities: Error Terms as Rotations of
+  the Borehole Frame.* Zenodo.
+  [doi:10.5281/zenodo.25072984](https://doi.org/10.5281/zenodo.25072984)
 
 ## Built on — software dependencies
 

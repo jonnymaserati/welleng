@@ -19,7 +19,7 @@
 - **Well path creation** — the `connector` module builds trajectories between start/end locations automatically, backed by an analytic, vectorized closed-form curve-hold-curve (CLC) point-to-target solver (`sawaryn_analytical` — every solution + the minimum-measured-depth path) with radius-sweep and R1×R2 drillable-region tooling
 - **Vertical section, TVD interpolation, project-ahead** — common survey planning tools
 - **Torque and drag** — simple torque/drag model with architecture module
-- **Kick tolerance** — deterministic, conservative single-bubble kick-tolerance engine (drill and swab cases): the mandated NOGEPA-50 static formula, a whole-path gas-migration check over the pore–fracture envelope, and an exact analytical breakpoint solver, reproducing the published worked examples of SPE-208788-PA, SPE-202426-PA (Kiani Nassab) and Santos (SPE/IADC-140113); real-gas *Z* via a clean-room Hall–Yarborough backend with an optional CoolProp EOS backend for CO₂/CCUS mixtures; deviated-well aware; reports the shut-in quantities SIDP, SICP and MAASP, the last both at the shoe (the industry convention) and minimised over every exposed depth, which differ when a weak zone sits below the shoe
+- **Kick tolerance** — deterministic single-bubble kick-tolerance engine (drill and swab cases): the mandated NOGEPA-50 static formula, a whole-path gas-migration check over the pore–fracture envelope, and an exact analytical breakpoint solver, reproducing the published worked examples of SPE-208788-PA, SPE-202426-PA (Kiani Nassab) and Santos (SPE/IADC-140113); real-gas *Z* via a clean-room Hall–Yarborough backend with an optional CoolProp EOS backend for CO₂/CCUS mixtures; deviated-well aware; reports the shut-in quantities SIDP, SICP and MAASP, the last both at the shoe (the industry convention) and minimised over every exposed depth, which differ when a weak zone sits below the shoe
 - **Visualization** — interactive 3D via [vedo]/VTK or browser-based via plotly (requires `easy` install)
 - **Data exchange** — import/export Landmark .wbp files; read EDM datasets; a streaming **WITSML 1.4.1.1** (`1series`) reader (`welleng.exchange.witsml.open_witsml`) that indexes a directory or multi-GB zip of logs by decompressing only header prefixes, exposes channel discovery (`find`) and lazy per-log `curves()`, and reads tubular/BHA component tallies — validated against the public Equinor Volve realtime export
 - **Geomagnetic reference lookup** — fetches WMM/IGRF field values from the BGS web service when not supplied (given a real well location)
@@ -123,7 +123,31 @@ cov = survey.err.errors.cov_NEVs       # NEV covariance per station
 > **Breaking:** infeasible targets now raise rather than silently tightening below
 > the design DLS; opt-in `on_infeasible='max_radius'` returns the gentlest feasible
 > curve. Companion paper:
-> [doi:10.5281/zenodo.21130979](https://doi.org/10.5281/zenodo.21130979).
+> [doi:10.5281/zenodo.21130978](https://doi.org/10.5281/zenodo.21130978).
+
+### New in 0.31
+
+> **If you use the kick-tolerance engine, update to 0.31.2.** In earlier versions
+> `analytical_kick_tolerance` read too high (more influx than the well tolerates) in two
+> cases: with a temperature that changes over the open hole (on one example 66.2 bbl, where
+> a column integrated with its own temperature gives 64.5), and, in the `"exact"` mode, with
+> a section break inside the gas bubble (up to 0.84 %). `KickInputs.from_survey` could
+> also read too high where the inclination changes over the open hole; it now refuses such a
+> survey.
+
+- **NEV covariances are in grid north (breaking)**, the axes of the survey positions. Results
+  change only where the grid convergence is not zero.
+- **Default wellbore radius is 12 in in the survey's unit (breaking)**: 0.3048 in a metre
+  survey, as before, and 1.0 in a feet survey.
+- **Clearance searches every leg that can hold the closest point.** An approach between
+  stations, or along a long sparse leg, could be missed and the separation factor read too
+  high. The offset covariance between stations now comes from the error model.
+- **EDM survey headers are read per well and wellbore**, so a sidetrack's copies of its
+  parent's surveys no longer pool on one header.
+- **`solve_clc` flags a result that may miss a path** (`possibly_incomplete`), beside an arc
+  of half a turn.
+
+The [release notes](https://github.com/jonnymaserati/welleng/releases) list every change.
 
 ### New in 0.30
 
@@ -451,7 +475,7 @@ If welleng supports your work, please cite the **software** (the concept DOI alw
 
 If your work relies on the **gyro error-model validation** specifically, please also cite:
 
-> Corcutt, J. (2026). *Reproducing the ISCWSA Gyro Error-Model Test Cases: Implementation Clarifications, Reference-Data Inconsistencies, and an Open-Source Reference Implementation.* Zenodo. <https://doi.org/10.5281/zenodo.20940515>
+> Corcutt, J. (2026). *Reproducing the ISCWSA Gyro Error-Model Test Cases: Implementation Clarifications, Reference-Data Inconsistencies, and an Open-Source Reference Implementation.* Zenodo. <https://doi.org/10.5281/zenodo.20940514>
 
 ```bibtex
 @misc{corcutt2026gyro,
@@ -459,14 +483,14 @@ If your work relies on the **gyro error-model validation** specifically, please 
   title     = {Reproducing the {ISCWSA} Gyro Error-Model Test Cases: Implementation Clarifications, Reference-Data Inconsistencies, and an Open-Source Reference Implementation},
   year      = {2026},
   publisher = {Zenodo},
-  doi       = {10.5281/zenodo.20940515},
-  url       = {https://doi.org/10.5281/zenodo.20940515}
+  doi       = {10.5281/zenodo.20940514},
+  url       = {https://doi.org/10.5281/zenodo.20940514}
 }
 ```
 
 If your work uses the **anti-collision (exact Mahalanobis separation factor) method**, please also cite:
 
-> Corcutt, J. (2026). *Making the Exact Wellbore Anti-Collision Boundary Practical: an Efficient, Validated, Open Implementation, and the Cost of the Separation-Rule Approximation.* Zenodo. <https://doi.org/10.5281/zenodo.20976872>
+> Corcutt, J. (2026). *Making the Exact Wellbore Anti-Collision Boundary Practical: an Efficient, Validated, Open Implementation, and the Cost of the Separation-Rule Approximation.* Zenodo. <https://doi.org/10.5281/zenodo.20976871>
 
 ```bibtex
 @misc{corcutt2026anticollision,
@@ -474,14 +498,14 @@ If your work uses the **anti-collision (exact Mahalanobis separation factor) met
   title     = {Making the Exact Wellbore Anti-Collision Boundary Practical: an Efficient, Validated, Open Implementation, and the Cost of the Separation-Rule Approximation},
   year      = {2026},
   publisher = {Zenodo},
-  doi       = {10.5281/zenodo.20976872},
-  url       = {https://doi.org/10.5281/zenodo.20976872}
+  doi       = {10.5281/zenodo.20976871},
+  url       = {https://doi.org/10.5281/zenodo.20976871}
 }
 ```
 
 If your work uses the **analytical curve-hold-curve point-to-target solver** (`welleng.sawaryn_analytical`), please also cite:
 
-> Corcutt, J. (2026). *An Open, Vectorized Closed-Form Solver for the 3D Curve-Hold-Curve Point-to-Target Problem.* Zenodo. <https://doi.org/10.5281/zenodo.21130979>
+> Corcutt, J. (2026). *An Open, Vectorized Closed-Form Solver for the 3D Curve-Hold-Curve Point-to-Target Problem.* Zenodo. <https://doi.org/10.5281/zenodo.21130978>
 
 ```bibtex
 @misc{corcutt2026clc,
@@ -489,14 +513,14 @@ If your work uses the **analytical curve-hold-curve point-to-target solver** (`w
   title     = {An Open, Vectorized Closed-Form Solver for the 3D Curve-Hold-Curve Point-to-Target Problem},
   year      = {2026},
   publisher = {Zenodo},
-  doi       = {10.5281/zenodo.21130979},
-  url       = {https://doi.org/10.5281/zenodo.21130979}
+  doi       = {10.5281/zenodo.21130978},
+  url       = {https://doi.org/10.5281/zenodo.21130978}
 }
 ```
 
 If your work uses the **kick-tolerance engine** (`welleng.kick_tolerance`), please also cite:
 
-> Corcutt, J. (2026). *The welleng kick-tolerance engine: derivation, provenance and public validation against published methods.* Zenodo. <https://doi.org/10.5281/zenodo.21412388>
+> Corcutt, J. (2026). *The welleng kick-tolerance engine: derivation, provenance and public validation against published methods.* Zenodo. <https://doi.org/10.5281/zenodo.21412387>
 
 ```bibtex
 @misc{corcutt2026kicktolerance,
@@ -504,8 +528,8 @@ If your work uses the **kick-tolerance engine** (`welleng.kick_tolerance`), plea
   title     = {The welleng kick-tolerance engine: derivation, provenance and public validation against published methods},
   year      = {2026},
   publisher = {Zenodo},
-  doi       = {10.5281/zenodo.21412388},
-  url       = {https://doi.org/10.5281/zenodo.21412388}
+  doi       = {10.5281/zenodo.21412387},
+  url       = {https://doi.org/10.5281/zenodo.21412387}
 }
 ```
 
@@ -526,7 +550,7 @@ If your work relies on the **ISCWSA extended-course-length (XCL) own-only recast
 
 If your work uses the **tortuosity index** (`welleng.survey` TI/MTI), please also cite:
 
-> Corcutt, J. (2026). *A Note on the Well Trajectory Tortuosity Index: Non-Independence of the Inclination–Azimuth Combination, and a Dimensionless Form.* Zenodo. <https://doi.org/10.5281/zenodo.21206271>
+> Corcutt, J. (2026). *A Note on the Well Trajectory Tortuosity Index: Non-Independence of the Inclination–Azimuth Combination, and a Dimensionless Form.* Zenodo. <https://doi.org/10.5281/zenodo.21206270>
 
 ```bibtex
 @misc{corcutt2026tortuosity,
@@ -534,8 +558,8 @@ If your work uses the **tortuosity index** (`welleng.survey` TI/MTI), please als
   title     = {A Note on the Well Trajectory Tortuosity Index: Non-Independence of the Inclination--Azimuth Combination, and a Dimensionless Form},
   year      = {2026},
   publisher = {Zenodo},
-  doi       = {10.5281/zenodo.21206271},
-  url       = {https://doi.org/10.5281/zenodo.21206271}
+  doi       = {10.5281/zenodo.21206270},
+  url       = {https://doi.org/10.5281/zenodo.21206270}
 }
 ```
 
@@ -626,6 +650,21 @@ If your work concerns **wellbore collision probability**, please also cite:
   publisher = {Zenodo},
   doi       = {10.5281/zenodo.24876928},
   url       = {https://doi.org/10.5281/zenodo.24876928}
+}
+```
+
+If your work concerns **the error model near vertical, or its error terms written in the borehole frame**, please also cite:
+
+> Corcutt, J. (2026). *The ISCWSA Error Model Without Singularities: Error Terms as Rotations of the Borehole Frame.* Zenodo. <https://doi.org/10.5281/zenodo.25072984>
+
+```bibtex
+@misc{corcutt2026boreholeframe,
+  author    = {Corcutt, Jonathan},
+  title     = {The {ISCWSA} Error Model Without Singularities: Error Terms as Rotations of the Borehole Frame},
+  year      = {2026},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.25072984},
+  url       = {https://doi.org/10.5281/zenodo.25072984}
 }
 ```
 
