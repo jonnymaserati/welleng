@@ -614,6 +614,21 @@ If your work concerns **relative position uncertainty at a side-track**, please 
 }
 ```
 
+If your work concerns **wellbore collision probability**, please also cite:
+
+> Corcutt, J. (2026). *Aggregating Wellbore Collision Probability Along the Hole: Correlated Survey Errors and the Limits of Per-Station Accumulation.* Zenodo. <https://doi.org/10.5281/zenodo.24876928>
+
+```bibtex
+@misc{corcutt2026poc,
+  author    = {Corcutt, Jonathan},
+  title     = {Aggregating Wellbore Collision Probability Along the Hole: Correlated Survey Errors and the Limits of Per-Station Accumulation},
+  year      = {2026},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.24876928},
+  url       = {https://doi.org/10.5281/zenodo.24876928}
+}
+```
+
 **Built on:** welleng stands on NumPy, SciPy, pandas, trimesh, FCL and more, and implements published methods (ISCWSA, Brooks, Sawaryn, …) — see [CITATIONS.md](CITATIONS.md) for the dependency and method references to credit.
 
 ## License

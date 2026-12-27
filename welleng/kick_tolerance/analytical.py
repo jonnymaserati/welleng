@@ -107,13 +107,12 @@ def _temperature_for_case(case, temp_profile, geothermal):
     Which temperature is correct is a property of the case, not of what the
     caller happened to type into a temperature box:
 
-    * **drill** -- the kill is CIRCULATED, so the annulus tends to a steady state
-      that tends to TD temperature. Isothermal at the bottom-hole temperature is
-      that limit, and it is within 1.5% of a realistic circulating profile on the
-      safe side. A formation gradient is the WRONG profile here and reads 7-12%
-      HIGH: cooler shallow gas is denser, the column is heavier, the shoe sees
-      less, and more influx looks tolerable. Supplying ``geothermal`` for a drill
-      case is therefore refused rather than silently used.
+    * **drill** -- a circulated kill. The calculation runs isothermal at the
+      bottom-hole temperature, the more cautious of the two conventions: in
+      Kiani Nassab et al. (SPE-202426-PA, p. 23, Fig. 12, Case 1) it gave a 23 %
+      lower kick tolerance than a simulated annulus temperature, the geothermal
+      gradient 7 % lower. Supplying ``geothermal`` for a drill case is refused
+      rather than silently replaced.
     * **swab** -- a TRIP, no circulation, so the column relaxes toward formation.
       A geothermal profile is required; there is nothing sane to invent if it is
       absent.
@@ -139,11 +138,11 @@ def _temperature_for_case(case, temp_profile, geothermal):
         return geothermal
     if geothermal is not None:
         raise ValueError(
-            "case='drill' is a CIRCULATED kill, so the annulus tends to TD "
-            "temperature, not to the formation gradient. A geothermal profile "
-            "reads 7-12% HIGH here (denser shallow gas, heavier column, less "
-            "pressure at the shoe). Drop geothermal to use the isothermal "
-            "bottom-hole limit, or pass an explicit circulating temp_profile."
+            "case='drill' is a CIRCULATED kill and runs isothermal at the "
+            "bottom-hole temperature, the more cautious convention (SPE-202426-PA "
+            "p. 23: 23 % lower kick tolerance than a simulated annulus "
+            "temperature in its Case 1, against 7 % for the geothermal gradient). "
+            "Drop geothermal, or pass case=None."
         )
     return None                                # isothermal at T_bh
 
@@ -305,6 +304,11 @@ class AnalyticalKickTolerance:
     #                                it, since converting with the wrong one of the three
     #                                circulating ppg->psi/ft constants is a ~0.3% error
     #                                that cannot be reconciled against our own column.
+    temperature_note: Optional[str] = None
+    #                                Set when the given temperature changes over the
+    #                                open hole: the solve was then run at the
+    #                                bottom-hole temperature throughout, and this
+    #                                says so. None when the given temperature was used.
     open_hole_capacity_bbl: float = float("nan")
     #                                OPEN-HOLE VOLUMETRIC CAPACITY [bbl] -- the gas volume
     #                                that fully displaces the open hole AT HOLE CONDITIONS
@@ -316,6 +320,27 @@ class AnalyticalKickTolerance:
     #                                this ("full displacement = X bbl"); ``max_influx_bbl``
     #                                is the BH kick tolerance. Both reported, clearly
     #                                distinct.
+
+
+def _varies_over_open_hole(temp_fn, sections, profile) -> bool:
+    """True when the temperature [degR] may change over the open-hole TVDs.
+
+    A ``(tvd, T)`` table is piecewise linear, so it is checked at the open
+    sections' ends and at its own knots inside them. A callable has no knots
+    to check, so it is taken as changing.
+    """
+    if callable(profile):
+        return True
+    knots = np.asarray(profile[0], dtype=float)
+    depths = []
+    for s in sections:
+        if s.is_open_hole:
+            depths += [s.top_tvd, s.bottom_tvd]
+            depths += [float(x) for x in knots if s.top_tvd <= x <= s.bottom_tvd]
+    if not depths:
+        return False
+    t = np.asarray(temp_fn(np.asarray(depths, dtype=float)), dtype=float)
+    return bool(np.ptp(t) > 1e-9 * max(1.0, float(np.max(np.abs(t)))))
 
 
 def _top_for_bottom(gas_bottom, influx_bbl_bh, sections_sorted, bottom_tvd, *,
@@ -467,10 +492,13 @@ def analytical_kick_tolerance(
                        depths in [ft].
         case : 'drill' | 'swab' | None. Selects the TEMPERATURE convention when no
             explicit ``temp_profile`` is given -- see :func:`_temperature_for_case`.
-            'drill' is a circulated kill (isothermal at T_bh, the TD-temperature
-            limit) and REFUSES a geothermal profile, which reads 7-12% high;
-            'swab' is a trip and REQUIRES one. ``None`` keeps the pre-0.27
-            precedence temp_profile > geothermal > isothermal.
+            'drill' is a circulated kill (isothermal at T_bh) and REFUSES a
+            geothermal profile; 'swab' is a trip and REQUIRES one. ``None``
+            keeps the pre-0.27 precedence temp_profile > geothermal >
+            isothermal. A temperature that changes over the open hole is run
+            at T_bh throughout, and ``temperature_note`` on the result says
+            so: the gas-column forms take one temperature per column, which
+            with a gradient reads high.
         check_depths : optional explicit TVDs [ft] at which to enforce the
                        pore-fracture (PP-FP) envelope, OVERRIDING the auto-enumerated
                        exposed depths (open-hole boundaries + PP/FP breakpoints + gas
@@ -527,6 +555,19 @@ def analytical_kick_tolerance(
     gas_bh = _resolve_bh_state(gas_bh_state, bhp_psi)
     zf = z_fn or _z                                       # Z(P,T): H-Y default, else provider
     temp_profile = _temperature_for_case(case, temp_profile, geothermal)
+    # The gas-column forms below take ONE temperature for a whole gas column.
+    # Where the temperature changes over the open hole that reads high (more
+    # influx than the well tolerates), so the case is run isothermal at the
+    # bottom-hole temperature and the result says so.
+    temp_note = None
+    if temp_profile is not None and _varies_over_open_hole(
+            _as_temp_callable(temp_profile, gas_bh[1]), ss, temp_profile):
+        temp_profile = None
+        temp_note = (
+            "The temperature changes over the open hole. This calculation takes "
+            "one temperature for each gas column, which with a temperature "
+            f"gradient reads high, so it was run at the bottom-hole temperature "
+            f"({gas_bh[1]:.2f} degR) throughout.")
     temp_fn = _as_temp_callable(temp_profile, gas_bh[1])
     pp_fn, fp_fn = _as_ppg_callable(pp), _as_ppg_callable(fp)
 
@@ -598,7 +639,11 @@ def analytical_kick_tolerance(
     # boundary (families 1/4).
     bset = sorted(set(boundaries) | set(pf_breaks))
     bottom_pins = [b for b in bset if b > 0.0] + [bottom_tvd]
-    top_pins = [b for b in bset if 0.0 < b < bottom_tvd]
+    # Families 1/4 enforce the fracture pressure AT the gas top, so the top is
+    # pinned only at open-hole depths: a profile point above the shoe is behind
+    # casing and does not limit the influx.
+    top_pins = [b for b in bset if 0.0 < b < bottom_tvd
+                and any(s.is_open_hole and s.top_tvd <= b <= s.bottom_tvd for s in ss)]
     if check_arr is not None:
         # Family 1/4 (gas-top-at-d) enforces FP AT d, so it must also be pinned to
         # the checked set; gas BOTTOM enumeration (bottom_pins) is left untouched.
@@ -672,9 +717,14 @@ def analytical_kick_tolerance(
                 rho_top = rho_bh * FP * Z_bh * T_bh_r / (P_bh * Z_t * T_d)
                 V += rho_top * s.capacity_per_tvd_ft * (bot - top) / rho_bh
             else:
-                Z_c = zf(0.5 * (P + A + b * (bot - d)), T_d)
-                k = g * rho_bh * Z_bh * T_bh_r / (P_bh * Z_c * T_d)
+                # Z at the SECTION's own mean gas pressure, two passes, as in
+                # _breach_v_gas_top_at (the mud pressure at the section base is
+                # the gas pressure only at the bubble's base).
                 P_bot = P * np.exp(k * (bot - top))
+                for _ in range(3):
+                    Z_s = zf(max(0.5 * (P + P_bot), 1.0), T_d)
+                    k_s = g * rho_bh * Z_bh * T_bh_r / (P_bh * Z_s * T_d)
+                    P_bot = P * np.exp(k_s * (bot - top))
                 V += s.capacity_per_tvd_ft * (P_bot - P) / (g * rho_bh)
                 P = P_bot
         return V, gas_bottom
@@ -971,6 +1021,7 @@ def analytical_kick_tolerance(
                 surface_containment_bbl=surface_bbl,
                 casing_binds=False,
                 already_fractured=True,
+                temperature_note=temp_note,
                 **_mk,
             )
 
@@ -1067,13 +1118,13 @@ def analytical_kick_tolerance(
             float(lo), 0.0, float(oh_len),
             float(shoe), True, dict(_OPEN_HOLE_UNCONSTRAINED_NOTE),
             surface_bbl, surface_bbl is not None and surface_bbl < float(lo),
-            **_mk)
+            temperature_note=temp_note, **_mk)
 
     return AnalyticalKickTolerance(
         float(v_star), float(gt), float(gb),
         float(dbind) if dbind == dbind else np.nan, False, {},
         surface_bbl, surface_bbl is not None and surface_bbl < float(v_star),
-        **_mk)
+        temperature_note=temp_note, **_mk)
 
 
 def swab_worst_bit(

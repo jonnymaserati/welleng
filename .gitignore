@@ -79,8 +79,8 @@ papers/gyro_appendixE_per_source_diagnostics.csv
 papers/view_clc.py
 papers/zenodo-metadata.json
 examples/data/*
-# except the small public Volve KT reproducibility profiles (CC BY 4.0, Equinor)
-!examples/data/volve_f13_kick_tolerance_profiles.npz
+# except the small public Volve KT example data (one plan of F-13; Equinor Volve licence)
+!examples/data/volve_f13_kick_tolerance.npz
 # and the small public Volve F-4 survey-combination reproducibility data (CC BY 4.0, Equinor)
 !examples/data/volve_f4_survey_combination.json
 tests/data/

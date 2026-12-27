@@ -290,7 +290,7 @@ def test_kick_tolerance_is_smooth_in_bit_position():
             out.append(WellSection(a, b, cap, mid >= shoe))
         return out
 
-    bits = np.arange(8056.0, 8058.01, 0.2)
+    bits = np.arange(8056.0, 8058.01, 0.2)  # grid-lint: ok the test sweeps bit position for a cusp
     tops = np.array([
         analytical_kick_tolerance(
             sections_for_bit(float(b)), PP, FP_UNIFORM,
@@ -450,7 +450,7 @@ def test_off_diagonal_candidate_a_face_on_one_boundary_binding_at_another():
 
     def worst_margin(volume, step=25.0):
         worst = np.inf
-        for gas_bottom in np.arange(6600.0, td + 1.0, step):
+        for gas_bottom in np.arange(6600.0, td + 1.0, step):  # grid-lint: ok brute-force gas positions, the check on the closed form
             gas_top = _top_for_bottom(
                 gas_bottom, volume, sections, td, bhp_psi=COMMON["bhp_psi"],
                 rho_mud_ppg=COMMON["rho_mud_ppg"], gas_bh=gas_bh, temp_fn=temp_fn,
@@ -497,7 +497,7 @@ def _sections_for_bit(bit):
 
 
 def _scan_worst_bit(fp, n=401):
-    bits = np.linspace(SWAB_SHOE + SWAB_DC, SWAB_TD, n)
+    bits = np.linspace(SWAB_SHOE + SWAB_DC, SWAB_TD, n)  # grid-lint: ok the test sweeps bit position
     kt = np.array([
         analytical_kick_tolerance(_sections_for_bit(float(b)), PP, fp,
                                   gas_density_mode="exact", **COMMON).max_influx_bbl
@@ -544,21 +544,23 @@ GEOTHERMAL = ([0.0, 10500.0], [_R(60.0), _R(200.0)])
 
 
 def test_case_none_keeps_the_pre_027_precedence():
-    """Backwards compatible: temp_profile > geothermal > isothermal."""
+    """temp_profile > geothermal > isothermal. A geothermal profile changes over
+    the open hole, so it runs at the bottom-hole temperature (see
+    test_kick_tolerance_faults_0312)."""
     iso = _analytic(TWO_SECTION, FP_UNIFORM, mode="exact")
     with_geo = analytical_kick_tolerance(
         TWO_SECTION, PP, FP_UNIFORM, gas_density_mode="exact",
-        geothermal=GEOTHERMAL, **COMMON).max_influx_bbl
+        geothermal=GEOTHERMAL, **COMMON)
 
-    assert with_geo > iso                       # formation is the higher answer
+    assert with_geo.max_influx_bbl == iso
+    assert with_geo.temperature_note is not None
     assert analytical_kick_tolerance(
         TWO_SECTION, PP, FP_UNIFORM, gas_density_mode="exact",
         case=None, **COMMON).max_influx_bbl == pytest.approx(iso)
 
 
 def test_drill_uses_the_td_temperature_limit():
-    """A circulated kill tends to TD temperature; isothermal at T_bh is that
-    limit and is within 1.5% of a realistic circulating profile, safe side."""
+    """A circulated kill runs isothermal at the bottom-hole temperature."""
     assert analytical_kick_tolerance(
         TWO_SECTION, PP, FP_UNIFORM, gas_density_mode="exact",
         case="drill", **COMMON
@@ -566,7 +568,7 @@ def test_drill_uses_the_td_temperature_limit():
 
 
 def test_drill_refuses_a_formation_gradient():
-    """The specific mistake worth 7-12% in the unsafe direction."""
+    """A drill case runs at the bottom-hole temperature (SPE-202426-PA p. 23)."""
     with pytest.raises(ValueError, match="CIRCULATED kill"):
         analytical_kick_tolerance(TWO_SECTION, PP, FP_UNIFORM,
                                   gas_density_mode="exact", case="drill",
@@ -582,8 +584,10 @@ def test_swab_requires_a_formation_gradient():
 
     swab = analytical_kick_tolerance(TWO_SECTION, PP, FP_UNIFORM,
                                      gas_density_mode="exact", case="swab",
-                                     geothermal=GEOTHERMAL, **COMMON).max_influx_bbl
-    assert swab > _analytic(TWO_SECTION, FP_UNIFORM, mode="exact")
+                                     geothermal=GEOTHERMAL, **COMMON)
+    # the gradient runs at the bottom-hole temperature, and says so
+    assert swab.max_influx_bbl == _analytic(TWO_SECTION, FP_UNIFORM, mode="exact")
+    assert swab.temperature_note is not None
 
 
 def test_an_explicit_profile_always_wins():

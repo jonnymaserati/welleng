@@ -11,7 +11,7 @@ authors:
     given-names: Jonathan
     affiliation: "Corcutt Beheer B.V., Wassenaar, Netherlands"
     orcid: "https://orcid.org/0009-0008-1953-7760"
-version: 0.31.1
+version: 0.31.2
 license: Apache-2.0
 repository-code: "https://github.com/jonnymaserati/welleng"
 url: "https://github.com/jonnymaserati/welleng"
@@ -161,3 +161,14 @@ references:
         orcid: "https://orcid.org/0009-0008-1953-7760"
     year: 2026
     doi: 10.5281/zenodo.24721737
+  - type: article
+    title: >-
+      Aggregating Wellbore Collision Probability Along the Hole: Correlated
+      Survey Errors and the Limits of Per-Station Accumulation
+    authors:
+      - family-names: Corcutt
+        given-names: Jonathan
+        affiliation: "Corcutt Beheer B.V., Wassenaar, Netherlands"
+        orcid: "https://orcid.org/0009-0008-1953-7760"
+    year: 2026
+    doi: 10.5281/zenodo.24876928
