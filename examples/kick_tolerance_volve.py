@@ -7,8 +7,9 @@ the fracture pressure anywhere in the open hole, and reports where it binds.
 Data: one plan of wellbore 0OL2SUGd7c, "F-13 Main field rev#5", shipped
 as ``examples/data/volve_f13_kick_tolerance.npz`` and built from the Volve
 EDM export by ``scripts/build_volve_f13_kick_tolerance.py`` (fracture, pore
-and geothermal groups, definitive survey and casing of that one plan). Used under Equinor's "Terms and conditions for licence to data,
-Volve"; credit Equinor and the former Volve licence partners.
+and geothermal groups, definitive survey and casing of that one plan).
+Used under Equinor's "Terms and conditions for licence to data, Volve";
+credit Equinor and the former Volve licence partners.
 
 Assumptions of this example (not in the data):
   * kick at TD with 0.5 ppg kick intensity over the mud weight (the
