@@ -4,9 +4,14 @@ Case 1 (underbalanced kick) geothermal-vs-isothermal influx-temperature effect o
 kick tolerance. welleng is a static "Company Model"-type calculator, so it maps to
 the two STATIC Company-Model points of Fig. 12 (it cannot reproduce the dynamic
 Simulator-D point, a transient multiphase annulus-temperature simulation). Inputs
-transcribed from the paper's Fig. 2 Case-1 table (PDF p.4).
+transcribed from the paper's Fig. 2 Case-1 table (PDF p.4), with the mud
+hydrostatic at the 11.70 ppg equivalent static density the paper uses for Case 1
+(p. 19: "0.50 ppg kick intensity over a 12.00 ppg mud ... An 11.70 ppg
+equivalent static density (ESD) was considered for mud hydrostatic calculation").
 
-Fig. 12 static dots: geothermal ~16 bbl, isothermal(150 degC everywhere) ~13 bbl.
+Fig. 12 static dots, as read off the figure: geothermal ~15.8 bbl, isothermal
+(150 degC everywhere) ~13.1 bbl. The paper's simulator gas has a specific gravity
+of 0.7 (p. 19); these tests use methane.
 
 The SIGN (geothermal > isothermal) is not interpretation: the closed form gives
 A ∝ T_td / T_s, so a geothermal profile (T_td > T_s) inflates A -- and hence KT --
@@ -26,7 +31,7 @@ _c2f = lambda c: c * 9.0 / 5.0 + 32.0
 # SPE-202426 Fig. 2, Case 1.
 HOLE_IN, DP_IN = 6.125, 4.0
 CASE1 = dict(
-    rho_mud=12.0, PP=12.5, kick_intensity=0.0,     # max-credible PP (11.5 + 1.0 unc)
+    rho_mud=11.70, PP=12.5, kick_intensity=0.0,    # ESD 11.70; PP = 12.00 mud + 0.50 KI
     P_lot=16.0, P_apl=160.0,
     D_lot=1500.0 * M_TO_FT, D_td=3200.0 * M_TO_FT,
     V_dpa=(HOLE_IN ** 2 - DP_IN ** 2) / 1029.4,
@@ -51,9 +56,9 @@ def test_fig12_geothermal_greater_than_isothermal():
     iso = _kt(T_ISO, T_ISO)
     assert geo > iso
     # welleng's self-consistent magnitudes (locks the reproduction).
-    assert geo == pytest.approx(15.60, abs=0.15)
-    assert iso == pytest.approx(13.28, abs=0.15)
-    # ~15% apart, matching Fig. 12's ~16 vs ~13 dots.
+    assert geo == pytest.approx(13.70, abs=0.01)
+    assert iso == pytest.approx(11.66, abs=0.01)
+    # ~15% apart, as Fig. 12's ~15.8 and ~13.1 dots.
     assert (geo - iso) / geo == pytest.approx(0.148, abs=0.02)
 
 
@@ -76,12 +81,18 @@ def test_fig12_sign_survives_every_revision():
         assert g > i, f"{revision}: geothermal {g:.4f} !> isothermal {i:.4f}"
 
 
-def test_fig12_matches_static_company_model_dots():
-    """welleng lands within ~1 bbl of Fig. 12's two static Company-Model dots
-    (geothermal ~16, isothermal ~13). The dynamic Simulator-D point (17 bbl) is a
-    transient sim welleng cannot and does not attempt to reproduce."""
-    assert _kt(T_SHOE_GEO, T_TD_GEO) == pytest.approx(16.0, abs=1.0)
-    assert _kt(T_ISO, T_ISO) == pytest.approx(13.0, abs=1.0)
+def test_fig12_against_static_company_model_dots():
+    """Fig. 12's two static Company-Model dots, read off the figure (geothermal
+    ~15.8, isothermal ~13.1). The default model lands within 1 bbl of both; the
+    published (spe-208788) model reads 2.1 and 1.4 bbl below them, the safe side.
+    The dynamic Simulator-D point (17 bbl) is a transient simulation welleng
+    does not attempt to reproduce."""
+    kw = {k: v for k, v in CASE1.items() if k != "model_revision"}
+    geo_default = drill_kick(KickInputs(T_s=T_SHOE_GEO, T_td=T_TD_GEO, **kw)).capacity
+    iso_default = drill_kick(KickInputs(T_s=T_ISO, T_td=T_ISO, **kw)).capacity
+    assert geo_default == pytest.approx(15.8, abs=1.0)
+    assert iso_default == pytest.approx(13.1, abs=1.0)
+    assert _kt(T_SHOE_GEO, T_TD_GEO) < 15.8 and _kt(T_ISO, T_ISO) < 13.1
 
 
 def test_fig12_A_scales_as_Ttd_over_Ts():
@@ -114,8 +125,8 @@ def test_the_default_matches_what_the_paper_actually_STATES():
     the quantity to check, and it is dimensionless -- immune to the figure
     reading, and to any absolute offset between our model and his.
 
-    On it the DEFAULT agrees to 2.4% and is CLOSER than the frozen revision
-    (2.85%), which is the opposite of what the figure-read comparison suggested.
+    On it the DEFAULT agrees to 2.2% and is CLOSER than the frozen revision
+    (2.8%).
     """
     kw = {k: v for k, v in CASE1.items() if k != "model_revision"}
 
