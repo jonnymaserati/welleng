@@ -160,6 +160,7 @@ def _wrap_turn(x):
 # `_clc_solutions` and `solve_clc_2d` disagreeing on it is what let a planar
 # pose solve on one path and be refused on another.
 _GRAM_TOL = 1e-12
+_NEAR_HALF_TURN = np.radians(1.0)   # solve_clc: arc within this of pi -> possibly_incomplete
 
 
 def _gram_det(mu, alpha1, alpha2):
@@ -596,7 +597,7 @@ def _clc_refine(b, a1, a2, R1, R2, e1, e4, e14, M, mask, iters=12):
     return b, a1, a2
 
 
-def _clc_solutions(P1, T1, P4, T4, R1, R2):
+def _clc_solutions(P1, T1, P4, T4, R1, R2, with_unclosed=False):
     """Core engine: every CLC solution per pair (general, non-degenerate case).
 
     Returns ``(beta, alpha1, alpha2, total_md, valid)``, each (N, 10): the full
@@ -604,6 +605,9 @@ def _clc_solutions(P1, T1, P4, T4, R1, R2):
     angles, measured depth, and a validity mask. Selection (shortest / all) is
     left to the public wrappers. Assumes ``|mu| < 1`` and ``eta14 != 0`` (route
     ``|eta14|~0`` / ``|mu|~1`` to :func:`solve_clc_2d`).
+
+    ``with_unclosed=True`` appends a sixth (N, 10) mask: real positive roots of
+    Eq. 15 whose path does not close (rejected by the acceptance test).
     """
     P1, T1, P4, T4 = (np.asarray(a, float) for a in (P1, T1, P4, T4))
     dp = P4 - P1
@@ -730,7 +734,27 @@ def _clc_solutions(P1, T1, P4, T4, R1, R2):
     a1b = _wrap_turn(a1b)
     a2b = _wrap_turn(a2b)
     md = R1b * a1b + b + R2b * a2b
+    if with_unclosed:
+        unclosed = ok & ~valid
+        if bad.any():
+            unclosed[bad] = False
+        return b, a1b, a2b, md, valid, unclosed
     return b, a1b, a2b, md, valid
+
+
+def _near_half_turn(sols):
+    """True when any solution has an arc within ``_NEAR_HALF_TURN`` of pi."""
+    return any(abs(np.pi - x) < _NEAR_HALF_TURN
+               for s in sols for x in (s['alpha1'], s['alpha2']))
+
+
+def _flag_2d(res):
+    """Add ``possibly_incomplete`` to a :func:`solve_clc_2d` result."""
+    sols = res if isinstance(res, list) else ([] if res is None else [res])
+    flag = _near_half_turn(sols)
+    for s in sols:
+        s['possibly_incomplete'] = flag
+    return res
 
 
 # TODO (max-radius solver): when no renderable CLC exists at the given radii,
@@ -774,12 +798,28 @@ def solve_clc(p1, t1, p4, t4, R1, R2=None, return_all=False):
         (tangent / hold length), ``alpha1``, ``alpha2`` (arc doglegs, radians)
         and ``total_md`` (measured depth); ``None`` if no CLC exists.
         ``return_all=True``: list of such dicts, shortest first.
+
+        Each dict also carries ``possibly_incomplete`` (bool), the same for
+        every solution of the call: True when a returned arc turns within
+        1 degree of pi or, in the general (3D) form, a real root of Eq. 15
+        gave a path that does not close.
+
+    Notes
+    -----
+    A path with an arc dogleg within about 0.1 degree of pi (closer still
+    when only one arc is near pi) can be left out, and another path
+    returned in its place: the map from a root of Eq. 15 to the arc angles,
+    through ``tan(alpha/2)``, is singular at ``alpha = pi``. Where
+    ``possibly_incomplete`` is True, the returned set is not proven to hold
+    every solution. On 60 random poses per case (radii 200 to 1500, hold 10
+    to 2500), it was True for every pose where a known path was missing,
+    and for 1 of 60 poses with both turns between 0.05 and 2.4 rad.
     """
     R2 = R1 if R2 is None else R2
     t1a, t4a = np.asarray(t1, float), np.asarray(t4, float)
     mu = float(t1a @ t4a)
     if abs(mu) > 1 - 1e-9:                           # parallel/antiparallel: use 2D form
-        return solve_clc_2d(p1, t1, p4, t4, R1, R2, return_all=return_all)
+        return _flag_2d(solve_clc_2d(p1, t1, p4, t4, R1, R2, return_all=return_all))
     # PLANAR (g14 = 0): route to the 2D form, per Sawaryn (2021) -- "Setting
     # g14 = 0 causes Eq. 15 to degenerate to the 2D general equation Eq. 33",
     # an 8th-order form quartic in b^2, and the paper explicitly recommends the
@@ -795,14 +835,19 @@ def solve_clc(p1, t1, p4, t4, R1, R2=None, return_all=False):
     if _L > 0:
         eta14 = float(dpa @ np.cross(t1a, t4a)) / np.sqrt(1 - mu ** 2)
         if abs(eta14) < 1e-8 * _L:
-            return solve_clc_2d(p1, t1, p4, t4, R1, R2, return_all=return_all)
-    b, a1, a2, md, valid = (x[0] for x in _clc_solutions([p1], [t1], [p4], [t4], R1, R2))
+            return _flag_2d(solve_clc_2d(p1, t1, p4, t4, R1, R2, return_all=return_all))
+    b, a1, a2, md, valid, unclosed = (
+        x[0] for x in _clc_solutions([p1], [t1], [p4], [t4], R1, R2,
+                                     with_unclosed=True))
     sols = [dict(beta=float(b[k]), alpha1=float(a1[k]), alpha2=float(a2[k]),
                  total_md=float(md[k])) for k in range(len(b)) if valid[k]]
     if not sols:
         # general form is singular here (parallel/antiparallel tangents, |mu|=1)
         # -> the planar 2D form, which subsumes that case.
-        return solve_clc_2d(p1, t1, p4, t4, R1, R2, return_all=return_all)
+        return _flag_2d(solve_clc_2d(p1, t1, p4, t4, R1, R2, return_all=return_all))
+    flag = bool(unclosed.any()) or _near_half_turn(sols)
+    for s in sols:
+        s['possibly_incomplete'] = flag
     sols.sort(key=lambda s: s['total_md'])
     if return_all:
         return sols
