@@ -164,6 +164,23 @@ point between survey stations and an uncertain kick-off depth.
 
 ---
 
+## Aggregating Wellbore Collision Probability Along the Hole
+
+Jonathan Corcutt (2026). **DOI: [10.5281/zenodo.24876928](https://doi.org/10.5281/zenodo.24876928)**.
+
+Summed along the reference well without a length weight, published point-to-segment
+collision probabilities have no limit as the step shrinks. This paper gives an aggregation
+over the pass that samples once per ISCWSA error source on minimum-curvature arcs, of which
+both published methods are limiting cases, and a closed form for one pass that needs no
+draws. Read through Laplace's method, the minimum separation factor becomes a probability:
+on 55 ISCWSA pairs, to about a factor of two from the separation factor alone and about
+0.02 decades with the covariance at the pass. Reference values for the eleven ISCWSA
+clearance scenarios are deposited.
+
+*Keywords: wellbore collision probability, anti-collision, separation factor, survey uncertainty, ISCWSA error model, Monte Carlo, first passage, Laplace's method.*
+
+---
+
 ## Minimum-Curvature Position Sensitivities for the Wellbore Survey Error Model
 
 Jonathan Corcutt (2026). **DOI: [10.5281/zenodo.24721741](https://doi.org/10.5281/zenodo.24721741)**.
