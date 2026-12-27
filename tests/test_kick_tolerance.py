@@ -208,6 +208,32 @@ def test_from_survey_reads_tvd_and_inclination():
     import welleng as we
 
     survey = we.survey.Survey(
+        md=np.array([0.0, 1000.0, 2000.0, 2500.0, 3000.0]),
+        inc=np.array([0.0, 0.0, 30.0, 45.0, 45.0]),
+        azi=np.array([0.0, 0.0, 45.0, 45.0, 45.0]),
+    )
+    params = dict(
+        rho_mud=11.9, PP=11.5, kick_intensity=1.1, P_lot=16.0, P_apl=210.0,
+        T_s=212.0, T_td=302.0, V_dpa=annular_capacity_dpa(6.125, 4.0),
+    )
+    inp = KickInputs.from_survey(survey, shoe_md=2500.0, td_md=3000.0, **params)
+    # build to 45 deg at the shoe, then a hold to TD
+    assert math.isclose(inp.inc_shoe, 45.0, abs_tol=1e-9)
+    # TVD is shallower than MD for the deviated stations
+    assert inp.D_lot < 2500.0 and inp.D_td < 3000.0
+    # produces a usable inputs object
+    assert drill_kick(inp).case == "drill"
+
+
+def test_from_survey_refuses_an_open_hole_whose_inclination_changes():
+    """The closed form takes the shoe inclination for the whole bubble: in a
+    hole dropping from 45 deg to vertical that reads 82.33 bbl where an own
+    column integrated along the arc gives 62.40."""
+    import numpy as np
+    import pytest
+    import welleng as we
+
+    survey = we.survey.Survey(
         md=np.array([0.0, 1000.0, 2000.0, 3000.0]),
         inc=np.array([0.0, 0.0, 30.0, 60.0]),
         azi=np.array([0.0, 0.0, 45.0, 45.0]),
@@ -216,13 +242,8 @@ def test_from_survey_reads_tvd_and_inclination():
         rho_mud=11.9, PP=11.5, kick_intensity=1.1, P_lot=16.0, P_apl=210.0,
         T_s=212.0, T_td=302.0, V_dpa=annular_capacity_dpa(6.125, 4.0),
     )
-    inp = KickInputs.from_survey(survey, shoe_md=2500.0, td_md=3000.0, **params)
-    # deviated section (inc 30@2000 -> 60@3000): inclination at shoe ~45 deg
-    assert math.isclose(inp.inc_shoe, 45.0, abs_tol=1.0)
-    # TVD is shallower than MD for the deviated stations
-    assert inp.D_lot < 2500.0 and inp.D_td < 3000.0
-    # produces a usable inputs object
-    assert drill_kick(inp).case == "drill"
+    with pytest.raises(ValueError, match="shoe inclination for the whole bubble"):
+        KickInputs.from_survey(survey, shoe_md=2500.0, td_md=3000.0, **params)
 
 
 if __name__ == "__main__":

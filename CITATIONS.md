@@ -72,6 +72,10 @@ If your work relies on a specific method, please **also** cite the relevant pape
   *Relative Position Uncertainty at a Wellbore Side-Track: Correlation,
   Kick-Off Depth and Covariance.* Zenodo.
   [doi:10.5281/zenodo.24721737](https://doi.org/10.5281/zenodo.24721737)
+- **Wellbore collision probability** — Corcutt, J. (2026).
+  *Aggregating Wellbore Collision Probability Along the Hole: Correlated
+  Survey Errors and the Limits of Per-Station Accumulation.* Zenodo.
+  [doi:10.5281/zenodo.24876928](https://doi.org/10.5281/zenodo.24876928)
 
 ## Built on — software dependencies
 

@@ -1,23 +1,24 @@
-"""Maximum gas kick tolerance on public Volve field data (well F-13).
+"""Gas kick tolerance on one plan of Volve well F-13.
 
-Self-contained field demonstration for the welleng kick-tolerance engine. It
-solves the INVERSE problem -- the maximum single gas influx that can be
-circulated out within the pore/fracture envelope over the whole migration -- and
-reports the binding depth and mechanism, both isothermal (at the EDM bottom-hole
-temperature) and with the real Volve geothermal gradient.
+Solves for the largest single gas influx that can be circulated out of the
+12-1/4 in hole section of Volve F-13 without the imposed pressure reaching
+the fracture pressure anywhere in the open hole, and reports where it binds.
 
-Data: Equinor Volve EDM, well F-13 (wellbore 0OL2SUGd7c), CC BY 4.0 -- attribute
-Equinor and the Volve licence partners. The pore/fracture/survey/geometry
-profiles are shipped alongside this script as
-``examples/data/volve_f13_kick_tolerance_profiles.npz`` (derived from the public
-Volve EDM export), so the example runs without the ~211 MB source XML.
+Data: one plan of wellbore 0OL2SUGd7c, "F-13 Main field rev#5", shipped
+as ``examples/data/volve_f13_kick_tolerance.npz`` and built from the Volve
+EDM export by ``scripts/build_volve_f13_kick_tolerance.py`` (fracture, pore
+and geothermal groups, definitive survey and casing of that one plan). Used under Equinor's "Terms and conditions for licence to data,
+Volve"; credit Equinor and the former Volve licence partners.
+
+Assumptions of this example (not in the data):
+  * kick at TD with 0.5 ppg kick intensity over the mud weight (the
+    convention of Santos et al., SPE-140113-MS: the plan's pore pressure at
+    TD is below the mud weight);
+  * 5 in drill pipe in the hole;
+  * methane influx (Hall-Yarborough), circulated: isothermal at the
+    bottom-hole temperature from the plan's geothermal gradient.
 
 Run:  python examples/kick_tolerance_volve.py
-
-Reproduces the field-demonstration figures in the note "The welleng
-kick-tolerance engine: derivation, provenance and public validation against
-published methods" (Corcutt, 2026): 79.4 bbl isothermal, 86.0 bbl with the real
-Volve geothermal gradient, both binding at 7904 ft TVD by fracture.
 """
 from __future__ import annotations
 
@@ -25,56 +26,63 @@ import os
 
 import numpy as np
 
-from welleng.kick_tolerance import max_influx_circulated, WellSection
+from welleng.kick_tolerance import WellSection, analytical_kick_tolerance
+from welleng.kick_tolerance.migration import ppg_to_psi
+from welleng.survey import Survey, SurveyHeader
+from welleng.units import temperature, to
 
 HERE = os.path.dirname(__file__)
-NPZ = os.path.join(HERE, "data", "volve_f13_kick_tolerance_profiles.npz")
-
-# Real Volve F-13 geothermal anchors (EDM CD_TEMP_GRADIENT group nWfrh) [ft, degF].
-VOLVE_GEO_TVD = np.array([380.0, 8996.0])          # mudline, explicit EDM point
-VOLVE_GEO_DEGF = np.array([40.0, 204.8])
-DP_OD_IN = 5.0                                      # drill-pipe OD for the annulus
-
-
-def volve_geothermal_rankine(td_tvd: float):
-    """(tvd, T_rankine) table: mudline + the EDM anchor, extrapolated to TD."""
-    grad = (VOLVE_GEO_DEGF[1] - VOLVE_GEO_DEGF[0]) / (VOLVE_GEO_TVD[1] - VOLVE_GEO_TVD[0])
-    t_td = VOLVE_GEO_DEGF[0] + grad * (td_tvd - VOLVE_GEO_TVD[0])
-    tvd = np.array([VOLVE_GEO_TVD[0], VOLVE_GEO_TVD[1], td_tvd])
-    degf = np.array([VOLVE_GEO_DEGF[0], VOLVE_GEO_DEGF[1], t_td])
-    return tvd, degf + 460.0, grad, t_td
+NPZ = os.path.join(HERE, "data", "volve_f13_kick_tolerance.npz")
+DP_OD_IN = 5.0
+KICK_INTENSITY_PPG = 0.5
 
 
 def main() -> None:
-    d = np.load(NPZ, allow_pickle=True)
+    d = np.load(NPZ)
+    md, tvd = d["survey_md"], d["survey_tvd"]
+    survey = Survey(md=md, inc=d["survey_inc"], azi=d["survey_azi"],
+                    start_nev=[0.0, 0.0, float(tvd[0])], unit="feet",
+                    header=SurveyHeader(depth_unit="feet"))
+    shoe_md, td_md = float(d["shoe_md"]), float(d["td_md"])
+
+    def tvd_at(m):
+        return float(survey.interpolate_md(m).pos_nev[2])
+
+    cap_cased = (float(d["casing_id_in"]) ** 2 - DP_OD_IN ** 2) / 1029.4
+    cap_open = (float(d["hole_in"]) ** 2 - DP_OD_IN ** 2) / 1029.4
+    stations = [shoe_md] + [float(m) for m in md if shoe_md < m < td_md] + [td_md]
+    sections = [WellSection(0.0, tvd_at(shoe_md), cap_cased, False)]
+    for a, b in zip(stations, stations[1:]):
+        sections.append(WellSection(tvd_at(a), tvd_at(b), cap_open, True,
+                                    top_md=a, bottom_md=b))
+
+    td_tvd = tvd_at(td_md)
     pp = (d["pp_tvd"], d["pp_ppg"])
     fp = (d["fp_tvd"], d["fp_ppg"])
-    shoe = float(d["tvd_shoe"]); td = float(d["td_tvd"])
-    mud = float(d["mud_ppg"]); bhp = float(d["bhp_psi"]); bht = float(d["bht_degf"])
+    pp_td = float(np.interp(td_tvd, *pp))            # tabulated EMW at TD
+    mud = float(d["mud_ppg"])
+    bhp = float(ppg_to_psi(mud + KICK_INTENSITY_PPG, td_tvd))
+    dz = td_tvd - float(d["temp_reference_tvd"])
+    bht_degf = float(d["temp_reference_degf"] + d["temp_gradient_degf_per_ft"] * dz)
+    bht_r = to(temperature(bht_degf, "degF"), "degR")
 
-    cap_cased = (12.415 ** 2 - DP_OD_IN ** 2) / 1029.4   # 13-3/8" cased, 5" DP
-    cap_open = (8.5 ** 2 - DP_OD_IN ** 2) / 1029.4        # 8.5" open hole, 5" DP
-    sections = [
-        WellSection(top_tvd=0.0, bottom_tvd=shoe,
-                    annular_capacity_bbl_per_ft=cap_cased, is_open_hole=False),
-        WellSection(top_tvd=shoe, bottom_tvd=td,
-                    annular_capacity_bbl_per_ft=cap_open, is_open_hole=True),
-    ]
-    common = dict(sections=sections, pp=pp, fp=fp, bhp_psi=bhp, rho_mud_ppg=mud,
-                  gas_bh_state=(None, bht + 460.0, None, None), n_steps=150,
-                  v_cap_bbl=300.0)
+    r = analytical_kick_tolerance(
+        sections, pp, fp, bhp_psi=bhp, rho_mud_ppg=mud,
+        gas_bh_state=(None, bht_r, None, None), gas_density_mode="exact",
+        case="drill")
 
-    geo_tvd, geo_r, grad, t_td = volve_geothermal_rankine(td)
-
-    print(f"Volve F-13 (0OL2SUGd7c): 13-3/8\" shoe TVD {shoe:.0f} / TD {td:.0f} ft")
-    print(f"  mud {mud} ppg, BHP {bhp:.0f} psi, BHT {bht:.0f} degF")
-    print(f"  annular cap (5\" DP): cased {cap_cased:.4f} / open {cap_open:.4f} bbl/ft")
-    print(f"  Volve geothermal: {grad:.4f} degF/ft -> {t_td:.0f} degF @ TD")
-    iso = max_influx_circulated(**common)
-    geo = max_influx_circulated(**common, geothermal=(geo_tvd, geo_r))
-    for name, r in [("isothermal @ BHT", iso), ("real Volve geothermal", geo)]:
-        print(f"  {name:24s}  MAX gas KT = {r.max_influx_bbl:6.1f} bbl "
-              f"  binds @ TVD {r.binding_tvd:.0f} ft  by {r.limited_by}")
+    print(f"Volve F-13 ({d['wellbore_id']}), scenario {d['scenario']}")
+    print(f"  13-5/8 in shoe MD {shoe_md:.1f} ft (TVD {sections[0].bottom_tvd:.1f}),"
+          f" TD MD {td_md:.1f} ft (TVD {td_tvd:.1f})")
+    print(f"  mud {mud:.2f} ppg (+{KICK_INTENSITY_PPG} ppg kick intensity: BHP "
+          f"{bhp:.0f} psi); plan pore at TD {pp_td:.2f} ppg; BHT {bht_degf:.1f} degF")
+    if r.already_fractured:
+        print("  the mud column alone meets the fracture pressure:",
+              r.breakpoints["note"])
+        return
+    print(f"  kick tolerance {r.max_influx_bbl:.2f} bbl, binding at TVD "
+          f"{r.binding_depth_tvd:.1f} ft"
+          + ("  (open hole not limiting)" if r.open_hole_unconstrained else ""))
 
 
 if __name__ == "__main__":

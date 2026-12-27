@@ -211,14 +211,26 @@ class WellSection:
 # Profiles (PP / FP)  -- callable OR (tvd, ppg) table
 # ============================================================================
 def _as_ppg_callable(profile: ProfileLike) -> Callable[[np.ndarray], np.ndarray]:
-    """Return a vectorised tvd->ppg callable from a callable or a (tvd, ppg) table."""
+    """Return a vectorised tvd->ppg callable from a callable or a (tvd, ppg) table.
+
+    A table with two different values at one depth is refused (``ValueError``).
+    """
     if callable(profile):
         return lambda d: np.asarray(profile(d), dtype=float)
     tvd_arr, ppg_arr = profile
     tvd = np.asarray(tvd_arr, dtype=float)
     ppg = np.asarray(ppg_arr, dtype=float)
-    order = np.argsort(tvd)
+    order = np.argsort(tvd, kind="stable")
     tvd, ppg = tvd[order], ppg[order]
+    same = (np.diff(tvd) == 0.0) & (np.diff(ppg) != 0.0)
+    if same.any():
+        at = tvd[1:][same]
+        raise ValueError(
+            f"the (tvd, ppg) table gives two different values at {at.size} "
+            f"depth(s), first at TVD {at[0]:g}; interpolation would pick one "
+            "without saying which. Pass one profile, with one value per depth "
+            "(a step goes in as two depths, e.g. 8000 and 8001)."
+        )
     return lambda d: np.interp(np.asarray(d, dtype=float), tvd, ppg)
 
 
@@ -800,7 +812,7 @@ def pressure_at_depth(
         # (pressure-dependent) density. Forward Euler; density at the sub-step
         # base. This also yields the gas-top pressure that seeds "conservative".
         n = max(2, int(n_sub))
-        zs = np.linspace(gas_bottom_tvd, gas_top_tvd, n + 1)  # depth descending
+        zs = np.linspace(gas_bottom_tvd, gas_top_tvd, n + 1)  # depth descending  # grid-lint: ok n_sub Euler sub-steps of the reference march column
         Ps = np.empty(n + 1)
         Ps[0] = P_gb
         y_seed = 1.0e-3                                  # warm-start the H-Y Newton
@@ -1147,7 +1159,7 @@ def migrate(
     exposed = []
     for sec in sections_sorted:
         if sec.is_open_hole:
-            exposed.append(np.linspace(sec.top_tvd, sec.bottom_tvd, per_sec))
+            exposed.append(np.linspace(sec.top_tvd, sec.bottom_tvd, per_sec))  # grid-lint: ok reference march check depths; interfaces added below
             exposed.append(np.array(
                 [b for b in interfaces if sec.top_tvd <= b <= sec.bottom_tvd]
             ))
@@ -1173,7 +1185,7 @@ def migrate(
     gas_top_start = _fill_up(bottom_tvd, influx_bbl_bh, sections_sorted)
 
     if mode == "thorough":
-        gas_top_march = np.linspace(gas_top_start, 0.0, n_march)  # n_march == n_steps
+        gas_top_march = np.linspace(gas_top_start, 0.0, n_march)  # n_march == n_steps  # grid-lint: ok the reference march over gas-top positions
     else:  # fast: coarse march, anchored to the interfaces the gas top crosses
         anchors = [b for b in interfaces if 0.0 <= b <= gas_top_start]
         for s in sections_sorted:
@@ -1181,7 +1193,7 @@ def migrate(
                 if 0.0 <= edge <= gas_top_start:
                     anchors.append(edge)
         march = np.concatenate([
-            np.linspace(gas_top_start, 0.0, n_march), np.array(anchors, dtype=float)
+            np.linspace(gas_top_start, 0.0, n_march), np.array(anchors, dtype=float)  # grid-lint: ok coarse march plus every interface
         ])
         gas_top_march = np.unique(march)[::-1]  # descending: bottom -> surface
 
