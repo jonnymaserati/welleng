@@ -13,7 +13,7 @@ The `welleng` software itself has a permanent concept DOI:
 
 ## An Open, Vectorized Closed-Form Solver for the 3D Curve-Hold-Curve Point-to-Target Problem
 
-Jonathan Corcutt (2026). **DOI: [10.5281/zenodo.21130979](https://doi.org/10.5281/zenodo.21130979)**.
+Jonathan Corcutt (2026). **DOI: [10.5281/zenodo.21130978](https://doi.org/10.5281/zenodo.21130978)**.
 
 The curve-hold-curve (circle-line-circle, CLC) point-to-target problem — connecting a
 start station to a target station with two circular arcs joined by a straight tangent
@@ -29,7 +29,7 @@ curvature, closed-form solver, dogleg severity, path planning.*
 
 ## Reproducing the ISCWSA Gyro Error-Model Test Cases
 
-Jonathan Corcutt (2026). **DOI: [10.5281/zenodo.20940515](https://doi.org/10.5281/zenodo.20940515)**.
+Jonathan Corcutt (2026). **DOI: [10.5281/zenodo.20940514](https://doi.org/10.5281/zenodo.20940514)**.
 
 The ISCWSA gyro error model (Torkildsen et al., SPE 90408, 2004; Rev 5.13, 2023) is the
 industry framework for the positional uncertainty of gyro-surveyed wellbores. This paper
@@ -44,7 +44,7 @@ covariance, directional surveying, MWD, reference implementation.*
 
 ## Making the Exact Wellbore Anti-Collision Boundary Practical
 
-Jonathan Corcutt (2026). **DOI: [10.5281/zenodo.20976872](https://doi.org/10.5281/zenodo.20976872)**.
+Jonathan Corcutt (2026). **DOI: [10.5281/zenodo.20976871](https://doi.org/10.5281/zenodo.20976871)**.
 
 Wellbore anti-collision is governed by the ISCWSA separation rule (Sawaryn et al.,
 SPE-187073-MS), which is conservative by construction. This paper presents an efficient,
@@ -59,7 +59,7 @@ distance, collision avoidance, uncertainty ellipsoid, directional drilling.*
 
 ## A Note on the Well Trajectory Tortuosity Index
 
-Jonathan Corcutt (2026). **DOI: [10.5281/zenodo.21206271](https://doi.org/10.5281/zenodo.21206271)**.
+Jonathan Corcutt (2026). **DOI: [10.5281/zenodo.21206270](https://doi.org/10.5281/zenodo.21206270)**.
 
 The Tortuosity Index (TI), a geometric well-trajectory quality metric, is conventionally
 combined across the inclination and azimuth domains as a root-sum-of-squares. This note
@@ -77,7 +77,7 @@ minimum curvature, modified tortuosity index, torque and drag, KPI.*
 
 ## The welleng Kick-Tolerance Engine: Derivation, Provenance and Public Validation
 
-Jonathan Corcutt (2026). **DOI: [10.5281/zenodo.21412388](https://doi.org/10.5281/zenodo.21412388)**.
+Jonathan Corcutt (2026). **DOI: [10.5281/zenodo.21412387](https://doi.org/10.5281/zenodo.21412387)**.
 
 The maximum tolerable gas influx for a well design follows from the pore- and
 fracture-pressure envelope, the casing and hole geometry and the mud weight, with a single
@@ -192,3 +192,19 @@ by the ratio factor plus one correction term along the chord. The difference is 
 the dogleg per course, amplified near vertical and near horizontal.
 
 *Keywords: wellbore survey, position uncertainty, ISCWSA error model, minimum curvature, balanced tangential, covariance, Monte Carlo.*
+
+---
+
+## The ISCWSA Error Model Without Singularities
+
+Jonathan Corcutt (2026). **DOI: [10.5281/zenodo.25072984](https://doi.org/10.5281/zenodo.25072984)**.
+
+Several weighting functions of the ISCWSA error model divide by the sine of the inclination,
+so the model carries separate vertical forms and a vertical threshold. This paper writes every
+error term as a small rotation of the borehole frame, so one expression holds at every
+inclination and the published vertical forms are its limits. Station covariances reproduce the
+ISCWSA example workbooks to within 3.2e-15 of each term's largest value. One published rule
+remains a discontinuity, for which the paper proposes a continuous form.
+
+*Keywords: wellbore position uncertainty, ISCWSA error model, weighting functions, near-vertical
+wells, borehole frame, covariance, Monte Carlo.*

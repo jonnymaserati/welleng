@@ -38,7 +38,7 @@ references:
         affiliation: "Corcutt Beheer B.V., Wassenaar, Netherlands"
         orcid: "https://orcid.org/0009-0008-1953-7760"
     year: 2026
-    doi: 10.5281/zenodo.20940515
+    doi: 10.5281/zenodo.20940514
   # Anti-collision (exact Mahalanobis separation factor) paper.
   # source: papers/published/anti-collision-conservatism.md
   - type: article
@@ -52,7 +52,7 @@ references:
         affiliation: "Corcutt Beheer B.V., Wassenaar, Netherlands"
         orcid: "https://orcid.org/0009-0008-1953-7760"
     year: 2026
-    doi: 10.5281/zenodo.20976872
+    doi: 10.5281/zenodo.20976871
   # Analytical curve-hold-curve point-to-target solver paper.
   # source: papers/published/clc-point-to-target.md
   - type: article
@@ -65,7 +65,7 @@ references:
         affiliation: "Corcutt Beheer B.V., Wassenaar, Netherlands"
         orcid: "https://orcid.org/0009-0008-1953-7760"
     year: 2026
-    doi: 10.5281/zenodo.21130979
+    doi: 10.5281/zenodo.21130978
   - type: article
     title: >-
       A Note on the Well Trajectory Tortuosity Index: Non-Independence of the
@@ -76,7 +76,7 @@ references:
         affiliation: "Corcutt Beheer B.V., Wassenaar, Netherlands"
         orcid: "https://orcid.org/0009-0008-1953-7760"
     year: 2026
-    doi: 10.5281/zenodo.21206271
+    doi: 10.5281/zenodo.21206270
   # Kick-tolerance engine derivation + public validation paper.
   # source: papers/published/kick-tolerance-validation.md
   - type: article
@@ -89,7 +89,7 @@ references:
         affiliation: "Corcutt Beheer B.V., Wassenaar, Netherlands"
         orcid: "https://orcid.org/0009-0008-1953-7760"
     year: 2026
-    doi: 10.5281/zenodo.21412388
+    doi: 10.5281/zenodo.21412387
   # ISCWSA extended-course-length (XCL) own-only recast paper.
   # source: papers/published/xcl-dia-recast.md
   - type: article
@@ -172,3 +172,14 @@ references:
         orcid: "https://orcid.org/0009-0008-1953-7760"
     year: 2026
     doi: 10.5281/zenodo.24876928
+  - type: article
+    title: >-
+      The ISCWSA Error Model Without Singularities: Error Terms as Rotations
+      of the Borehole Frame
+    authors:
+      - family-names: Corcutt
+        given-names: Jonathan
+        affiliation: "Corcutt Beheer B.V., Wassenaar, Netherlands"
+        orcid: "https://orcid.org/0009-0008-1953-7760"
+    year: 2026
+    doi: 10.5281/zenodo.25072984

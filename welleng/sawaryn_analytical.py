@@ -48,7 +48,7 @@ welleng (software concept DOI 10.5281/zenodo.20968887) and the welleng
 analytical-CLC paper:
 
     Corcutt, J. (2026). An Open, Vectorized Closed-Form Solver for the 3D
-    Curve-Hold-Curve Point-to-Target Problem. Zenodo. DOI 10.5281/zenodo.21130979.
+    Curve-Hold-Curve Point-to-Target Problem. Zenodo. DOI 10.5281/zenodo.21130978.
 
 ----------------------------------------------------------------------------
 Dedicated to the memory of **Steven J. Sawaryn**, in honour of his decades of
