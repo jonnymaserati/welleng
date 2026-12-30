@@ -127,6 +127,13 @@ cov = survey.err.errors.cov_NEVs       # NEV covariance per station
 
 ### New in 0.31
 
+> **If you use `IscwsaClearance` or `MahalanobisClearance`, update to 0.31.3.** Earlier
+> versions could miss a place where two wells cross between survey stations, and report a
+> separation factor that is too high, so a pair could read clear where it is not. It needs the
+> wells to be near each other elsewhere too, such as a parallel run before the crossing, and is
+> more likely with stations far apart. On one pair `MahalanobisClearance` gave 2.12 where the
+> factor is 0.28.
+
 > **If you use `SurveyComposition`, or a clearance with `kop_depth`, update to 0.31.3.**
 > Earlier versions left out an error model's Well by Well terms (declination, for one), so
 > the position uncertainty was too small: in a composed survey for a model loaded by name (up
@@ -151,7 +158,7 @@ cov = survey.err.errors.cov_NEVs       # NEV covariance per station
   survey, as before, and 1.0 in a feet survey.
 - **Clearance searches every leg that can hold the closest point.** An approach between
   stations, or along a long sparse leg, could be missed and the separation factor read too
-  high. The offset covariance between stations now comes from the error model.
+  high (completed in 0.31.3, see above). The offset covariance between stations now comes from the error model.
 - **EDM survey headers are read per well and wellbore**, so a sidetrack's copies of its
   parent's surveys no longer pool on one header.
 - **`solve_clc` flags a result that may miss a path** (`possibly_incomplete`), beside an arc

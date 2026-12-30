@@ -351,8 +351,10 @@ def test_minimize_sf_reports_the_value_it_minimised(data=data):
         local = set(argrelmin(sf)[0].tolist())
         local.update(i for i, k in ((0, 1), (n - 1, n - 2)) if sf[i] < sf[k])
         found = {}
+        approaches = plain._approaches()
         for j in range(n - 1):
-            for md, v in plain._leg_minima(j, whole_leg=bool({j, j + 1} & local)):
+            for md, v in plain._leg_minima(j, whole_leg=bool({j, j + 1} & local),
+                                           approaches=approaches[j]):
                 assert v < min(sf[j], sf[j + 1])
                 found[round(md, 6)] = v
         inserted = np.where(np.asarray(result.ref.interpolated, dtype=bool))[0]
