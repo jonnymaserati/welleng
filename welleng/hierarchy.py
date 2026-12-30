@@ -1027,6 +1027,8 @@ class WellNetwork:
         """
         import numpy as np
 
+        from .survey import _azi_on_reference
+
         def _survey_dict(s):
             if s is None:
                 return None
@@ -1040,7 +1042,7 @@ class WellNetwork:
             return {
                 "md": list(np.asarray(s.md).tolist()),
                 "inc": list(np.asarray(s.inc_rad).tolist()), "deg": False,
-                "azi": list(np.asarray(getattr(s, f"azi_{azi_ref}_rad")).tolist()),
+                "azi": list(np.asarray(_azi_on_reference(s, azi_ref)).tolist()),
                 "azi_reference": azi_ref,
                 # ``mag_model`` is DERIVED provenance (re-computed by the header
                 # from the lookup), not a constructor arg -- exclude it like the
@@ -1431,7 +1433,9 @@ def _survey_header_from_dict(d: dict):
     from .survey import SurveyHeader
 
     allowed = set(inspect.signature(SurveyHeader.__init__).parameters) - {"self"}
-    return SurveyHeader(**{k: v for k, v in d.items() if k in allowed})
+    # a header holds its angles in radians, and so does its serialised form
+    return SurveyHeader(
+        **{"deg": False, **{k: v for k, v in d.items() if k in allowed}})
 
 
 def _datum_from_dict(dm: Optional[dict]) -> Optional[Datum]:

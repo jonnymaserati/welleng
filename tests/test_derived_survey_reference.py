@@ -12,6 +12,9 @@ import pytest
 from welleng.clearance import IscwsaClearance, MahalanobisClearance
 from welleng.combination import combine_surveys
 from welleng.composition import SurveyComposition, SurveySection
+from welleng.hierarchy import (
+    Field, Organisation, Site, Well, Wellbore, WellNetwork,
+)
 from welleng.node import Node
 from welleng.survey import (
     Survey, SurveyHeader, func, interpolate_md, interpolate_mds,
@@ -199,3 +202,41 @@ def test_a_well_spliced_from_its_two_parts_is_the_well(ref):
     np.testing.assert_allclose(spliced.pos_nev, s.pos_nev, atol=1e-6)
     np.testing.assert_allclose(spliced.azi_grid_rad, s.azi_grid_rad, atol=1e-9)
     np.testing.assert_allclose(spliced.cov_nev, s.cov_nev, rtol=1e-9)
+
+
+@pytest.mark.parametrize("model", ["BLIND", "UNKNOWN", "MWD+IFR1", "GYRO-MWD"])
+@pytest.mark.parametrize("ref", REFS)
+def test_the_covariance_does_not_depend_on_the_reference(ref, model):
+    """BLIND and UNKNOWN build their vertical-station vectors themselves, on
+    true north; they were read from the header's own north."""
+    a, b = (Survey(**_path(r, turn=40.0), error_model=model).cov_nev
+            for r in (ref, "grid"))
+    np.testing.assert_allclose(a, b, atol=1e-9 * np.abs(b).max())
+
+
+@pytest.mark.parametrize("ref", REFS)
+def test_the_first_station_allowance_does_not_depend_on_the_reference(ref):
+    def cov(r):
+        path = _path(r, turn=40.0, part=slice(5, None))
+        path["header"].first_station_allowance = "uncorrelated"
+        s = Survey(**path, error_model="ISCWSA MWD Rev5.11")
+        return s.err.errors.cov_NEV_tie, s.cov_nev
+    (tie, a), (tie_grid, b) = cov(ref), cov("grid")
+    assert np.trace(tie_grid) > 0.0
+    np.testing.assert_allclose(tie, tie_grid, atol=1e-9 * np.trace(tie_grid))
+    np.testing.assert_allclose(a, b, atol=1e-9 * np.abs(b).max())
+
+
+@pytest.mark.parametrize("ref", ("grid",) + REFS)
+def test_a_network_read_back_holds_the_same_well(ref):
+    s = Survey(**_path(ref, turn=40.0))
+    well = Well(id="w", name="w", parent=Site(
+        id="s", name="s", parent=Field(
+            id="f", name="f", parent=Organisation(id="o", name="o"))))
+    network = WellNetwork()
+    network.add(Wellbore(id="b", name="b", parent=well, survey=s))
+    back = WellNetwork.from_dict(network.to_dict())._nodes["b"].survey
+    np.testing.assert_allclose(back.pos_nev, s.pos_nev, atol=1e-9)
+    for name in ("azi_reference", "convergence", "declination", "dip",
+                 "vertical_section_azimuth", "vertical_inc_limit"):
+        assert getattr(back.header, name) == getattr(s.header, name), name

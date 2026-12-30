@@ -663,7 +663,7 @@ class ToolError:
         survey = self.e.survey
         if getattr(survey.header, 'first_station_allowance', None) != "uncorrelated":
             return np.zeros((3, 3))
-        from ..survey import Survey
+        from ..survey import Survey, _azi_on_reference
         import copy
         md = np.asarray(survey.md, dtype=float)
         leg = md[1] - md[0]
@@ -673,7 +673,8 @@ class ToolError:
         aux = Survey(
             md=md[0] + leg * np.arange(3.0),
             inc=np.full(3, survey.inc_rad[0]),
-            azi=np.full(3, getattr(survey, f"azi_{survey.header.azi_reference}_rad")[0]),
+            azi=np.full(
+                3, _azi_on_reference(survey, survey.header.azi_reference)[0]),
             deg=False, header=header, error_model=model,
         )
         cov = np.zeros((3, 3))
@@ -2181,19 +2182,17 @@ def CNA(
     if len(sing[0]) < 1:
         return error._generate_error(code, e_DIA, propagation, NEV)
     else:
+        # these vectors are on true north, as those from _e_NEV are
+        azi = np.asarray(error.survey.azi_true_rad, dtype=float)
         e_NEV = error._e_NEV(e_DIA)
         n = (
             np.array(0.5 * error.drdp_sing['double_delta_md'])
-            * -sin(getattr(
-                error.survey, f"azi_{error.survey.header.azi_reference}_rad"
-            )[1: -1])
+            * -sin(azi[1: -1])
             * mag
         )
         e = (
             np.array(0.5 * error.drdp_sing['double_delta_md'])
-            * cos(getattr(
-                error.survey, f"azi_{error.survey.header.azi_reference}_rad"
-            )[1: -1])
+            * cos(azi[1: -1])
             * mag
         )
         v = np.zeros_like(n)
@@ -2209,16 +2208,12 @@ def CNA(
         e_NEV_star = error._e_NEV_star(e_DIA)
         n = (
             np.array(0.5 * error.drdp_sing['delta_md'])
-            * -sin(getattr(
-                error.survey, f"azi_{error.survey.header.azi_reference}_rad"
-            )[1: -1])
+            * -sin(azi[1: -1])
             * mag
         )
         e = (
             np.array(0.5 * error.drdp_sing['delta_md'])
-            * cos(getattr(
-                error.survey, f"azi_{error.survey.header.azi_reference}_rad"
-            )[1: -1])
+            * cos(azi[1: -1])
             * mag
         )
         e_NEV_star_sing = np.vstack(
@@ -2231,8 +2226,8 @@ def CNA(
         # the last station's own term is the leg into it, as at every other
         # station; the padding row above left it zero
         d_last = error.survey.md[-1] - error.survey.md[-2]
-        azi = getattr(error.survey, f"azi_{error.survey.header.azi_reference}_rad")[-1]
-        e_NEV_star_sing[-1] = np.array([-sin(azi), cos(azi), 0.0]) * 0.5 * d_last * mag
+        e_NEV_star_sing[-1] = (
+            np.array([-sin(azi[-1]), cos(azi[-1]), 0.0]) * 0.5 * d_last * mag)
         e_NEV_star[sing] = e_NEV_star_sing[sing]
 
         return error._generate_error(
