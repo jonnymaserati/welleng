@@ -36,6 +36,7 @@ terms onto a propagation engine is left to the caller.
 """
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Dict, List
@@ -90,16 +91,16 @@ class IPMModel:
 def _parse_lines(lines) -> IPMModel:
     header: Dict[str, str] = {}
     terms: List[IPMTerm] = []
-    for raw in lines:
+    for number, raw in enumerate(lines, start=1):
         line = raw.rstrip("\r\n")
         if not line.strip():
             continue
+        # the column-header row (starts with 'Name', contains 'Vector') is
+        # neither metadata nor a term
+        body = line.removeprefix("#")
+        if re.match(r"\s*Name\b", body) and "Vector" in body:
+            continue
         if line.startswith("#"):
-            body = line[1:]
-            # the column-header row (starts with 'Name', contains
-            # 'Vector') is not metadata
-            if re.match(r"\s*Name\b", body) and "Vector" in body:
-                continue
             if ":" in body:
                 key, _, val = body.partition(":")
                 header[key.strip()] = val.strip()
@@ -109,13 +110,24 @@ def _parse_lines(lines) -> IPMModel:
         if len(parts) < 6:
             parts = [p for p in re.split(r"\t|\s{2,}", line.strip()) if p != ""]
         if len(parts) < 6:
-            continue
+            raise ValueError(
+                f"IPM line {number}: {len(parts)} columns read, 6 needed (Name, "
+                "Vector, Tie-On, Unit, Value, Formula), separated by tabs or by "
+                "two or more spaces. A term left out would make the uncertainty "
+                "too small."
+            )
         name, vector, tie_on, unit, value = parts[:5]
         formula = "\t".join(parts[5:]).strip()
         try:
             magnitude = float(value)
         except ValueError:
-            continue
+            magnitude = math.nan
+        if not math.isfinite(magnitude):
+            raise ValueError(
+                f"IPM line {number}: the Value column is {value!r}, not a number "
+                "(a decimal point is needed, not a comma). A term left out would "
+                "make the uncertainty too small."
+            )
         terms.append(IPMTerm(name, vector, tie_on, unit, magnitude, formula))
     return IPMModel(
         name=header.get("Tool Name", ""),
@@ -140,6 +152,12 @@ def read_ipm(path, encoding: str = "latin-1") -> IPMModel:
     Returns
     -------
     IPMModel
+
+    Raises
+    ------
+    ValueError
+        For a term row that cannot be read, naming the line. Lines that are
+        empty or start with ``#`` are not term rows.
 
     Examples
     --------
