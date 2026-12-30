@@ -127,6 +127,12 @@ cov = survey.err.errors.cov_NEVs       # NEV covariance per station
 
 ### New in 0.31
 
+> **If you use `SurveyComposition`, or a clearance with `kop_depth`, update to 0.31.3.**
+> Earlier versions left out an error model's Well by Well terms (declination, for one), so
+> the position uncertainty was too small: in a composed survey for a model loaded by name (up
+> to 8 % on the models compared), and below the KOP for a model passed as a dictionary or read
+> from an IPM file (separation factor up to 5 % too high).
+
 > **If you use the kick-tolerance engine, update to 0.31.2.** In earlier versions
 > `analytical_kick_tolerance` read too high (more influx than the well tolerates) in two
 > cases: with a temperature that changes over the open hole (on one example 66.2 bbl, where
