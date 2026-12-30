@@ -3485,7 +3485,7 @@ def slice_survey(
         n=n,
         e=e,
         tvd=tvd,
-        header=survey.header,
+        header=grid_header(survey.header),
         radius=survey.radius[start:stop],
         cov_hla=cov_hla,
         cov_nev=cov_nev,
@@ -4322,7 +4322,7 @@ def interpolate_survey_tvd(
         azi=azi,
         interpolated=interpolated,
         deg=False,
-        header=survey.header
+        header=grid_header(survey.header)
     )
 
     return s_interp

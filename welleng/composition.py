@@ -275,7 +275,9 @@ class SurveyComposition:
             md = np.asarray(geom.md, dtype=float)
             inc_rad = np.asarray(geom.inc_rad, dtype=float)
             azi_grid_rad = np.asarray(geom.azi_grid_rad, dtype=float)
-        return md, inc_rad, azi_grid_rad, header, error_model
+        # the angles are on grid from here on: with the section's own header
+        # they would be converted a second time in each run's covariance
+        return md, inc_rad, azi_grid_rad, grid_header(header), error_model
 
     def _build_groups(self) -> List[_Group]:
         groups: List[_Group] = []
@@ -465,11 +467,7 @@ class SurveyComposition:
         inc = self._stitch_1d([g.inc_rad for g in groups])
         azi = self._stitch_1d([g.azi_grid_rad for g in groups])
 
-        header = groups[0].header
-        # Compose in the grid domain; force the unified header to match so the
-        # supplied grid angles are interpreted consistently.
-        if header.azi_reference != "grid":
-            header = grid_header(header)
+        header = groups[0].header       # grid-referenced, as the angles are
 
         survey = Survey(
             md=md, inc=inc, azi=azi, deg=False, header=header,

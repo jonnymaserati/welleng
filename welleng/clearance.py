@@ -16,7 +16,7 @@ from scipy.spatial.distance import cdist
 from .mesh import WellMesh, to_trimesh
 from .survey import (
     Survey, _interior_cov_nev, _interpolate_pos_nev,
-    slice_survey,
+    grid_header, slice_survey,
 )
 from .utils import NEV_to_HLA
 
@@ -407,7 +407,7 @@ class Clearance:
                 tvd=self.reference.tvd[self.kop_index:],
                 vec=self.reference.vec_nev[self.kop_index:],
                 radius=self.reference.radius[self.kop_index:],
-                header=self.reference.header,
+                header=grid_header(self.reference.header),
                 cov_nev=cov_nev,
                 cov_hla=cov_hla,
                 error_model=None,
@@ -1099,7 +1099,7 @@ class IscwsaClearance(Clearance):
             n=n,
             e=e,
             tvd=tvd,
-            header=self.offset.header,
+            header=grid_header(self.offset.header),
             error_model=None,
             cov_nev=cov_nev,
             start_xyz=[x[0], y[0], z[0]],
