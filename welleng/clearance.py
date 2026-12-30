@@ -566,9 +566,66 @@ class Clearance:
         terms = np.where(np.isclose(proj, 0.0), 0.0, terms)
         return np.sum(terms, axis=-1)
 
+    def _hole_distance(self, S, d, R):
+        """Least Mahalanobis distance, in the metric of ``S``, from the origin
+        to the sphere of radius ``R`` about ``d``: ``S`` is (n, 3, 3), ``d``
+        (n, 3), ``R`` (n,).
+
+        The least of ``sqrt((d - b)' S^-1 (d - b))`` over ``|b| <= R``. It is 0
+        where ``|d| <= R``. Elsewhere the nearest point of the sphere is
+        ``d - b`` with ``b = (I + mu S)^-1 d``, for the one ``mu > 0`` at which
+        ``|b| = R``. ``1/|b|`` is concave and rises with ``mu``, so Newton's
+        method on it from a ``mu`` below the root climbs to the root without
+        passing it. The start is the root's lower bound
+        ``(|d| - R) / (R n'Sn)``, ``n = d/|d|`` (Jensen's inequality), which is
+        the root itself when ``S`` is isotropic.
+
+        The distance is then taken as ``(v'd - R) / sqrt(v'Sv)``, ``v = b/|b|``.
+        For any unit ``v`` that is the distance to a plane that touches the
+        sphere on the near side, so an unfinished root reads low, never high.
+
+        Along directions in which ``S`` has no variance the point cannot move:
+        where ``d`` is longer than ``R`` in those alone, the distance is
+        infinite (clear).
+        """
+        out = np.zeros(len(d))
+        D = np.sqrt(np.einsum("ni,ni->n", d, d))
+        apart = (D > R) & (D > 0.0)
+        plain = apart & (R <= 0.0)          # no hole: the centre itself
+        if plain.any():
+            out[plain] = np.sqrt(np.maximum(
+                0.0, self._quad_form_inv(S[plain], d[plain])))
+            apart &= ~plain
+        if not apart.any():
+            return out
+        d, D, R = d[apart], D[apart], R[apart]
+        lam, vec = np.linalg.eigh(S[apart])
+        lam = np.where(lam > 1e-14 * lam[:, -1:], lam, 0.0)
+        p = np.einsum("nji,nj->ni", vec, d)     # d along the axes of S
+        p2 = p * p
+        value = np.full(len(d), np.inf)
+        near = np.ones(len(d), dtype=bool)
+        if not lam.all():
+            near = np.einsum("ni,ni->n", p2, lam == 0.0) <= R * R
+            p2, lam, D, R = p2[near], lam[near], D[near], R[near]
+        mu = (D - R) * D * D / (R * np.einsum("ni,ni->n", lam, p2))
+        for _ in range(50):
+            w = 1.0 / (1.0 + mu[:, None] * lam)
+            b2 = p2 * w * w                     # squares of b along the axes
+            size = np.sqrt(np.einsum("ni->n", b2))
+            if (size - R <= 1e-9 * R).all():
+                break
+            mu = mu + (size - R) * size * size / (
+                R * np.einsum("ni,ni,ni->n", lam, b2, w))
+        value[near] = np.maximum(
+            0.0, np.einsum("ni,ni->n", p2, w) - R * size
+        ) / np.sqrt(np.einsum("ni,ni->n", lam, b2))
+        out[apart] = value
+        return out
+
     def _sf_point(self, pr, cr, rr, po, co, ro):
-        """Radii-adjusted Mahalanobis separation factor between two single
-        uncertain points — the general kernel (scalar; used by the narrowphase).
+        """Mahalanobis separation factor between two single uncertain points
+        with their holes — the general kernel (scalar; used by the narrowphase).
 
         Parameters
         ----------
@@ -578,41 +635,23 @@ class Clearance:
 
         Notes
         -----
-        Uses the combined covariance plus the isotropic project-ahead floor
-        ``sigma_pa**2 I``. ``d`` is shortened by the combined radii + surface
-        margin before the metric, so a physical overlap (centres within the
-        radii) returns 0. In a zero-variance (perfectly known) direction with a
-        non-zero offset component the metric is infinite (the offset is
-        infinitely many sigma away — clear); this matches :meth:`_sf_row`.
-
-        The ``np.isclose(proj, 0)`` guard (absolute ``atol`` 1e-8 m) only changes
-        the result when an eigenvalue is ~0, which the ``sigma_pa`` floor
-        prevents in the operational path (``S >= sigma_pa**2 I``). With
-        ``sigma_pa=0`` against a genuinely rank-deficient covariance it can only
-        drop a term, i.e. lower SF — conservative, never a missed collision.
+        The least scaled distance to any point within the combined radii +
+        surface margin of the offset's centre (:meth:`_hole_distance`), in the
+        combined covariance plus the isotropic project-ahead floor
+        ``sigma_pa**2 I``. A physical overlap (centres within the radii)
+        returns 0. With ``sigma_pa=0`` and a direction of no variance (perfectly
+        known), wells further apart in it than the radii are infinitely many
+        sigma away (clear). Matches :meth:`_sf_row`.
         """
-        d = po - pr
-        D = float(np.linalg.norm(d))
-        if D == 0.0:
-            return 0.0
         S = cr + co + (self.sigma_pa ** 2) * np.eye(3)
-        dp = d * (max(D - (rr + ro + self.Sm), 0.0) / D)
-        # the quadratic form is a squared Mahalanobis distance (>= 0); clamp a
-        # floating-point-negative to 0 (matches _get_sf_min), conservative.
-        return float(np.sqrt(max(0.0, self._quad_form_inv(S, dp)))) / self.k
+        return float(self._hole_distance(
+            S[None], (po - pr)[None], np.array([rr + ro + self.Sm]))[0]) / self.k
 
     def _sf_row(self, pr, cr, rr, Op, Oc, Ro):
         """Exact (Mahalanobis) separation factor of one reference point against
         ALL offset points (vectorised) — the broadphase scan."""
-        d = Op - pr
-        D = np.linalg.norm(d, axis=1)
         S = cr + Oc + (self.sigma_pa ** 2) * np.eye(3)
-        scale = np.divide(np.maximum(D - (rr + Ro + self.Sm), 0.0), D,
-                          out=np.zeros_like(D), where=D > 0)
-        dp = d * scale[:, None]
-        m = np.sqrt(self._quad_form_inv(S, dp))
-        m[D == 0] = 0.0
-        return m / self.k
+        return self._hole_distance(S, Op - pr, rr + Ro + self.Sm) / self.k
 
     def _pedal_sf_row(self, pr, cr, rr, Op, Oc, Ro):
         """Pedal / support-function (ISCWSA separation-rule) separation factor of
@@ -1053,6 +1092,16 @@ class IscwsaClearance(Clearance):
         found = []
         searches = [dict(bounds=(0.0, length), method="bounded",
                          options={"xatol": 1e-6})] if whole_leg else []
+        # A dip between a station and the sample next to it shows in no sample:
+        # there the station reads below that sample and the factor falls on
+        # leaving the station. The slope is taken inside the leg, as rounded
+        # station data can make a small step at the station itself.
+        step = 1e-4 * length
+        for low, x, dx, side in ((vals[0] <= vals[1], step, step, xs[:2]),
+                                 (vals[-1] <= vals[-2], length - step, -step, xs[-2:])):
+            if low and f(x + dx) < f(x):
+                searches.append(dict(bounds=tuple(side), method="bounded",
+                                     options={"xatol": 1e-6}))
         for k in range(1, len(xs) - 1):
             if vals[k] < vals[k - 1] and vals[k] < vals[k + 1]:
                 # three points around a dip: Brent stays in it
@@ -1346,27 +1395,31 @@ class MahalanobisClearance(Clearance):
     offset with its support function ``sqrt(uT.Sigma.u)`` (the tangent
     distance), which always over-states the ellipsoid's reach in an off-axis
     direction and so is conservative. This class instead uses the true
-    ellipsoid-surface distance — the Mahalanobis distance of the
-    radii-adjusted centre-to-centre vector in the combined covariance metric:
+    ellipsoid-surface distance — the Mahalanobis distance, in the combined
+    covariance metric, to the nearest point of the hole:
 
-        SF = min over both curves of
-                 sqrt(d'T (Sigma_ref + Sigma_off + sigma_pa^2 I)^-1 d') / k
+        SF = min over both curves, and over every b with |b| <= R, of
+                 sqrt((d - b)T (Sigma_ref + Sigma_off + sigma_pa^2 I)^-1 (d - b)) / k
 
-    where ``d'`` is the centre-to-centre vector shortened by the combined hole
-    radii and surface margin ``Sm``, and ``sigma_pa^2 I`` is the isotropic
+    where ``d`` is the centre-to-centre vector, ``R`` the combined hole radii
+    plus the surface margin ``Sm``, and ``sigma_pa^2 I`` is the isotropic
     project-ahead floor (mirroring the separation rule's ``sigma_pa`` term),
     which keeps the metric finite where a survey covariance is degenerate.
     The minimum is found over both wells by broadphase (all-pairs at the
     surveys' own stations) plus a continuous narrowphase refinement, so the
     worst point between stations is captured without an externally imposed
-    step. ``SF < 1`` means the offset lies within the k-sigma combined
-    ellipsoid (collision). It is a k-sigma *geometric boundary* method (not a
+    step. ``SF < 1`` means the k-sigma combined ellipsoid reaches the hole
+    (collision). Between the axes of the ellipsoid it touches the hole to one
+    side of the line between the centres, so the radii cannot be taken off
+    along that line: up to 0.31.2 they were, which read too high, most where
+    the holes are large beside the uncertainty. It is a k-sigma *geometric boundary* method (not a
     probability of collision), fast and analytic — no mesh or collision
     library required.
 
     This is the Mahalanobis distance of Brooks (SPE-116155, 2008; after
     Alfano's satellite-conjunction work); see `papers/anti-collision-
-    conservatism.md` for the derivation, validation and references. If you use
+    conservatism.md` for the derivation, validation and references (its figures
+    take the radii off along the line between the centres). If you use
     this method, please cite welleng (doi:10.5281/zenodo.20968887) and that
     paper. Author: Jonathan Corcutt, Corcutt Beheer B.V.
     (ORCID 0009-0008-1953-7760).
@@ -1598,6 +1651,15 @@ class MahalanobisClearance(Clearance):
         (:func:`_closest_on_chords`). A pair whose factor there is no higher
         than any neighbouring pair's is a separate approach, however narrow it
         is and whatever lies elsewhere, and is refined on the true curves.
+
+        The slope changes at a station, so where an approach is near one the
+        legs on each side can have a minimum of their own. The lowest pair in
+        each neighbouring pair of legs is therefore refined too, unless it
+        reads higher by more than the estimate can be out: a quarter of the
+        scaled distance between the centres, as it takes one covariance for
+        each pair. An approach that reads higher than the lowest by more than
+        that is refined alone.
+
         Only a value below both stations of its leg is returned.
         """
         Rmd, _, _, Rr, _ = ref
@@ -1606,6 +1668,7 @@ class MahalanobisClearance(Clearance):
         oq, op, oc, oleg = self._pieces(off)
         o_mid = 0.5 * (oc[:-1] + oc[1:])
         est = np.empty((len(rleg), len(oleg)))
+        slack = np.empty(est.shape)
         start = np.empty(est.shape + (2,))
         for a in range(len(rleg)):
             S = 0.5 * (rc[a] + rc[a + 1]) + o_mid
@@ -1618,6 +1681,9 @@ class MahalanobisClearance(Clearance):
                  op[1:] - op[:-1]], axis=-1))
             s, t = _closest_on_chords(seen[..., 0], seen[..., 1],
                                       np.zeros_like(op[1:]), seen[..., 2])
+            slack[a] = 0.25 / self.k * norm(
+                seen[..., 0] + s[:, None] * (seen[..., 1] - seen[..., 0])
+                - t[:, None] * seen[..., 2], axis=1)
             est[a] = self._sf_row(
                 rp[a] + s[:, None] * (rp[a + 1] - rp[a]),
                 rc[a] + s[:, None, None] * (rc[a + 1] - rc[a]), Rr[rleg[a]],
@@ -1635,8 +1701,22 @@ class MahalanobisClearance(Clearance):
                     continue
                 near = wide[1 + da:wide.shape[0] - 1 + da, 1 + db:wide.shape[1] - 1 + db]
                 lowest &= est < near if (da, db) < (0, 0) else est <= near
-        found = []
+        seeds, least = {}, min(est.min(), np.nanmin(sf))
         for a, b in np.argwhere(lowest):
+            seeds[a, b] = None
+            if est[a, b] - slack[a, b] > least:
+                continue
+            for m in (rleg[a] - 1, rleg[a], rleg[a] + 1):
+                for n in (oleg[b] - 1, oleg[b], oleg[b] + 1):
+                    rows, cols = np.flatnonzero(rleg == m), np.flatnonzero(oleg == n)
+                    if (m, n) == (rleg[a], oleg[b]) or not (rows.size and cols.size):
+                        continue
+                    part = est[np.ix_(rows, cols)]
+                    u, v = np.unravel_index(np.argmin(part), part.shape)
+                    if part[u, v] <= est[a, b] + slack[a, b]:
+                        seeds[rows[u], cols[v]] = None
+        found = []
+        for a, b in seeds:
             r, v = self._descend(objective, start[a, b], rleg[a], oleg[b], Rmd, Omd)
             i = int(np.clip(np.searchsorted(Rmd, r, side="right") - 1, 0, len(Rmd) - 2))
             if v < min(sf[i], sf[i + 1]):

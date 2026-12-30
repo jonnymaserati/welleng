@@ -15,7 +15,7 @@
 
 - **Survey listings** — generate and interpolate well trajectories using minimum curvature or maximum curvature methods
 - **Well bore uncertainty** — ISCWSA MWD Rev 5.11 error model (validated 35/35 sources against all three ISCWSA example workbooks), legacy Rev4 for back-compat, and OWSG **gyro** tool stacks (north-seeking stationary, mixed continuous, gyro-MWD) driven by the new ISCWSA JSON schema and an Excel-formula interpreter
-- **Clearance & Separation Factors** — the standard ISCWSA separation rule (within 0.5% of ISCWSA test data), the **exact combined-ellipsoid Mahalanobis method** (`MahalanobisClearance` — same collision/clear verdicts as the rule but up to ~1.47× less conservative, analytic and mesh-free), and a mesh-based method using the [Flexible Collision Library]
+- **Clearance & Separation Factors** — the standard ISCWSA separation rule (within 0.5% of ISCWSA test data), the **exact combined-ellipsoid Mahalanobis method** (`MahalanobisClearance` — same collision/clear verdicts as the rule but up to ~1.44× less conservative, analytic and mesh-free), and a mesh-based method using the [Flexible Collision Library]
 - **Well path creation** — the `connector` module builds trajectories between start/end locations automatically, backed by an analytic, vectorized closed-form curve-hold-curve (CLC) point-to-target solver (`sawaryn_analytical` — every solution + the minimum-measured-depth path) with radius-sweep and R1×R2 drillable-region tooling
 - **Vertical section, TVD interpolation, project-ahead** — common survey planning tools
 - **Torque and drag** — simple torque/drag model with architecture module
@@ -133,6 +133,11 @@ cov = survey.err.errors.cov_NEVs       # NEV covariance per station
 > wells to be near each other elsewhere too, such as a parallel run before the crossing, and is
 > more likely with stations far apart. On one pair `MahalanobisClearance` gave 2.12 where the
 > factor is 0.28.
+>
+> `MahalanobisClearance` also read too high where the holes are large beside the uncertainty,
+> as it took the radii off along the line between the centres: by up to 2.7 % on the ISCWSA
+> standard wells with 36 in and 24 in holes. On one pair made to show it, with the same holes,
+> it gave 1.155 where the factor is 0.998.
 
 > **If you use `SurveyComposition`, or a clearance with `kop_depth`, update to 0.31.3.**
 > Earlier versions left out an error model's Well by Well terms (declination, for one), so

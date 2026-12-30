@@ -163,8 +163,11 @@ def _resample_brute(survey, step):
 
 
 def _brute_force_min_sf(reference, offset, step=1.0, k=3.5, Sm=0.3, sigma_pa=0.5):
-    """Exhaustive all-pairs minimum radii-adjusted Mahalanobis SF at a fine MD
-    step — the independent reference MahalanobisClearance must reproduce."""
+    """Exhaustive all-pairs minimum Mahalanobis SF at a fine MD step — the
+    independent reference MahalanobisClearance must reproduce. The nearest
+    point of the hole is found by bisection, for the pairs that can hold the
+    minimum: those whose separation-rule factor, which is never higher, is
+    below the least found."""
     Rp, Rc, Rr = _resample_brute(reference, step)
     Op, Oc, Ro = _resample_brute(offset, step)
     best = np.inf
@@ -172,11 +175,23 @@ def _brute_force_min_sf(reference, offset, step=1.0, k=3.5, Sm=0.3, sigma_pa=0.5
         d = Op - Rp[i]
         D = np.linalg.norm(d, axis=1)
         S = Rc[i] + Oc + sigma_pa ** 2 * np.eye(3)
-        scale = np.divide(np.maximum(D - (Rr[i] + Ro + Sm), 0.0), D,
-                          out=np.zeros_like(D), where=D > 0)
-        dp = d * scale[:, None]
-        m = np.sqrt(np.einsum('oi,oij,oj->o', dp, np.linalg.inv(S), dp)) / k
-        best = min(best, float(np.min(m)))
+        R = Rr[i] + Ro + Sm
+        if np.any(D <= R):
+            return 0.0
+        rule = (D - R) * D / (k * np.sqrt(np.einsum('oi,oij,oj->o', d, S, d)))
+        near = rule < best
+        if not near.any():
+            continue
+        lam, V = np.linalg.eigh(S[near])
+        x = np.einsum('oji,oj->oi', V, d[near])
+        R, lo = R[near], np.zeros(near.sum())
+        hi = R * lam[:, 2] / (D[near] - R) * (1 + 1e-9)
+        for _ in range(50):
+            nu = 0.5 * (lo + hi)
+            inside = nu * np.linalg.norm(x / (lam + nu[:, None]), axis=1) < R
+            lo, hi = np.where(inside, nu, lo), np.where(inside, hi, nu)
+        rest = x * lam / (lam + hi[:, None])     # from the hole's nearest point
+        best = min(best, float(np.sqrt((rest ** 2 / lam).sum(axis=1)).min()) / k)
     return best
 
 
