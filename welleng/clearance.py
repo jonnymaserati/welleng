@@ -115,7 +115,8 @@ def _kop_rule(error):
     """How a source is re-zeroed at a sidetrack's KOP (ISCWSA paragraph 81):
     ``"systematic"`` or ``"random"`` (its accumulation from the KOP down),
     ``"systematic_depth"`` or ``"random_depth"`` (a depth-scale term, kept
-    whole below the KOP), or ``None`` (not carried below it).
+    whole below the KOP). Raises ``ValueError`` on a mode it does not know, so
+    no term is left out.
 
     A depth-scale term (``e_DIA`` with only D non-zero) accumulates with
     absolute MD, so its increment from the KOP would understate it."""
@@ -125,11 +126,13 @@ def _kop_rule(error):
         and np.all(np.abs(e_dia[:, 1:]) < 1e-10)
         and np.any(np.abs(e_dia[:, 0]) > 1e-10)
     )
-    if error.propagation in ('systematic', 'global', 'within_pad'):
+    if error.propagation in ('systematic', 'global', 'well'):
         return "systematic_depth" if depth_only else "systematic"
     if error.propagation == 'random':
         return "random_depth" if depth_only else "random"
-    return None
+    raise ValueError(
+        f"Error term {error.code!r}: unknown propagation mode "
+        f"{error.propagation!r}; it cannot be carried below the KOP.")
 
 
 def _radius_on_leg(radius, i, t):

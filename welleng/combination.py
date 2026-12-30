@@ -458,7 +458,7 @@ def combine_surveys(
     return replace(fused, md=mds, inc=inc0, azi=azi0)
 
 
-_CORR_MODES = ("systematic", "global", "well", "within_pad")
+_CORR_MODES = ("systematic", "global", "well")
 
 
 def covariance_block(survey, exclude=None):
@@ -468,7 +468,7 @@ def covariance_block(survey, exclude=None):
     per-station ellipsoids, the single block matrix whose diagonal (3, 3) blocks
     are the per-station covariance (equal to ``survey.err.cov_NEVs``) and whose
     off-diagonal blocks are the cross-station correlation from the shared
-    (systematic / global / well / within_pad) error sources. This is the object
+    (systematic / global / well) error sources. This is the object
     that lets a constraint at one station propagate to the whole well.
 
     The covariated method of Bulychenkov (2026), *Covariance EOU: A Joint-Covariance

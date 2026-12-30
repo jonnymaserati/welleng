@@ -7,6 +7,8 @@ from math import radians
 import yaml
 import os
 
+from welleng.errors.propagation import propagation_mode
+
 """
 Code to extract error model data from standard ISCWSA Excel files and create
 yaml files for use with the welleng.error module.
@@ -108,10 +110,7 @@ def make_error_dict(data):
             function=f.replace('-', '_'),
             magnitude=m if 'deg' not in u else radians(m),
             unit=u.replace("deg", "rad"),
-            propagation={
-                'R': 'random', 'S': 'systematic',
-                'G': 'global', 'W': 'within_pad'
-            }.get(p, 'systematic')
+            propagation=propagation_mode(p, c)
         )
 
     return e

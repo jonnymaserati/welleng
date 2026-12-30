@@ -20,16 +20,7 @@ from ..utils import (
     _arc_tangent,
 )
 from .interpreter import evaluate_formula
-
-
-# Map ISCWSA JSON propagation_mode enum -> the lowercase string the
-# legacy welleng dispatch expects.
-_JSON_PROP_TO_LEGACY = {
-    "Random": "random",
-    "Systematic": "systematic",
-    "Global": "global",
-    "Well": "well",
-}
+from .propagation import propagation_mode
 
 
 # Unit-conversion table: declared unit -> multiplier to convert magnitude
@@ -227,9 +218,7 @@ def _json_to_em_adapter(model: dict) -> dict:
         codes[name] = {
             "function": func,
             "magnitude": float(term["value"]),
-            "propagation": _JSON_PROP_TO_LEGACY.get(
-                term["propagation_mode"], "systematic"
-            ),
+            "propagation": propagation_mode(term["propagation_mode"], name),
             "unit": term.get("units", ""),
             # Carry through the formula strings for the interpreter.
             "_iscwsa_term": term,
@@ -578,7 +567,7 @@ class ToolError:
             entry = self.em['codes'][err]
             func = entry['function']
             mag = entry['magnitude']
-            propagation = entry['propagation']
+            propagation = propagation_mode(entry['propagation'], err)
             if func == "_INTERPRETER_":
                 # JSON-tool path: evaluate the term's formula strings
                 # against per-station bindings, build dpde, hand off to
@@ -611,6 +600,7 @@ class ToolError:
         self.cov_NEVs_systematic = np.zeros(shape)
         self.cov_NEVs_global = np.zeros(shape)
         self.cov_NEVs_well = np.zeros(shape)
+        #: Always zero: a workbook's letter W is 'well' (``cov_NEVs_well``).
         self.cov_NEVs_within_pad = np.zeros(shape)
         # DIA-space (survey-parameter) covariance: the per-station covariance of
         # the (measured-depth, inclination, azimuth) error, in SI (m, rad, rad),
@@ -645,9 +635,6 @@ class ToolError:
                 # invisible to bucket consumers (composition dropped them).
                 self.cov_NEVs_well += value.cov_NEV
                 self.cov_DIAs_well += value.cov_DIA
-            elif value.propagation == 'within_pad':
-                self.cov_NEVs_within_pad += value.cov_NEV
-                self.cov_DIAs_within_pad += value.cov_DIA
 
         self.cov_NEVs[1:] += self.cov_NEV_tie
         self.cov_NEVs_random[1:] += self.cov_NEV_tie

@@ -37,7 +37,7 @@ codes:
   DSFW:
     function: DSF
     magnitude: 0.0006
-    propagation: within_pad
+    propagation: well
     unit: '-'
   DSTG:
     function: DST

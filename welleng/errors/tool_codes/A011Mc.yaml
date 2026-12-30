@@ -47,7 +47,7 @@ codes:
   DBH-U:
     function: DBH
     magnitude: 16.807520696705392
-    propagation: within_pad
+    propagation: well
     unit: rad.nT
   DBHR:
     function: DBH
@@ -67,7 +67,7 @@ codes:
   DEC-U:
     function: AZ
     magnitude: 0.0019198621771937625
-    propagation: within_pad
+    propagation: well
     unit: rad
   DECR:
     function: AZ
@@ -112,7 +112,7 @@ codes:
   MDI-U:
     function: MDI
     magnitude: 0.0010471975511965976
-    propagation: within_pad
+    propagation: well
     unit: rad
   MDIR:
     function: MDI
@@ -132,7 +132,7 @@ codes:
   MFI-U:
     function: MFI
     magnitude: 33
-    propagation: within_pad
+    propagation: well
     unit: nT
   MFIR:
     function: MFI
