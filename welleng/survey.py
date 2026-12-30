@@ -2997,6 +2997,21 @@ def grid_header(header: "SurveyHeader") -> "SurveyHeader":
     return derived_header(header, azi_reference="grid")
 
 
+def _azi_from_grid(azi_grid_rad: ArrayLike, header: "SurveyHeader") -> np.ndarray:
+    """Grid azimuths (radians) on the north that ``header`` references.
+
+    For a survey DERIVED from another that keeps its header: the header's
+    ``azi_reference`` and ``vertical_section_azimuth`` stay as they were given.
+    """
+    azi = np.asarray(azi_grid_rad, dtype=float)
+    if header.azi_reference == "grid":
+        return azi
+    azi = azi + header.convergence
+    if header.azi_reference == "magnetic":
+        azi = azi - header.declination  # type: ignore[operator]
+    return azi
+
+
 def get_node(
     survey: "Survey", idx: int, interpolated: bool = False
 ) -> Node:
@@ -3481,11 +3496,11 @@ def slice_survey(
     s = Survey(
         md=md,
         inc=inc,
-        azi=azi,
+        azi=_azi_from_grid(azi, survey.header),
         n=n,
         e=e,
         tvd=tvd,
-        header=grid_header(survey.header),
+        header=survey.header,
         radius=survey.radius[start:stop],
         cov_hla=cov_hla,
         cov_nev=cov_nev,
@@ -4323,10 +4338,10 @@ def interpolate_survey_tvd(
     s_interp = Survey(
         md=md,
         inc=inc,
-        azi=azi,
+        azi=_azi_from_grid(azi, survey.header),
         interpolated=interpolated,
         deg=False,
-        header=grid_header(survey.header)
+        header=survey.header
     )
 
     return s_interp
@@ -4485,16 +4500,24 @@ def project_to_target(
             node_bit, node_target, dls_design
         )
     )
-    survey_to_target = from_connections(
+    # the connectors' azimuths are on grid; the path is returned on the
+    # survey's own header
+    path = from_connections(
         connectors,
         step=step,
         survey_header=grid_header(survey.header),
-        start_cov_nev=cov_nev,
-        radius=survey.radius[-1], deg=False, error_model=survey.error_model,
+        radius=survey.radius[-1], deg=False,
         depth_unit=survey.header.depth_unit,  # type: ignore[arg-type]
         surface_unit=survey.header.surface_unit  # type: ignore[arg-type]
     )
-    return survey_to_target
+    return Survey(
+        md=path.md, inc=path.inc_rad,
+        azi=_azi_from_grid(path.azi_grid_rad, survey.header),
+        start_nev=path.start_nev, start_xyz=path.start_xyz,
+        start_cov_nev=cov_nev, deg=False, radius=path.radius,
+        header=survey.header, error_model=survey.error_model,
+        unit=path.unit, interpolated=path.interpolated
+    )
 
 
 class SurveyData:

@@ -38,6 +38,7 @@ def _path(ref, turn=0.0, part=slice(None)):
                 header=SurveyHeader(
                     b_total=55_000.0, dip=74.0, declination=DEC,
                     convergence=CONV, azi_reference=ref, latitude=54.0,
+                    vertical_section_azimuth=150.0 + TO_REF[ref],
                     longitude=-118.0, G=9.80665))
 
 
@@ -123,3 +124,37 @@ def test_control_point_error_does_not_depend_on_the_reference(ref):
     a, b = (func(1e-3, Survey(**_path(r, turn=40.0)), True, 0.0)
             for r in (ref, "grid"))
     np.testing.assert_allclose(a, b, atol=1e-6)
+
+
+@pytest.mark.parametrize("ref", ("grid",) + REFS)
+def test_a_derived_survey_keeps_its_header_and_vertical_section(ref):
+    """The header's reference and vertical section azimuth are the caller's;
+    the section is the path's offset along grid 150, whichever north is used."""
+    s = Survey(**_path(ref, turn=40.0), error_model="MWD+IFR1")
+    along = np.array([np.cos(np.radians(150.0)), np.sin(np.radians(150.0))])
+    target = s.pos_nev[-1] + 500.0 * s.vec_nev[-1]
+    clearance = IscwsaClearance(s, Survey(
+        **_path(ref), error_model="MWD+IFR1", start_nev=[50.0, 0.0, 0.0]),
+        kop_depth=KOP)
+    projected = project_to_target(s, Node(pos=target.tolist()))
+    for name, d in {
+        "slice": slice_survey(s, 0, 9),
+        "tvd": interpolate_survey_tvd(s, step=100.0),
+        "projection": projected,
+        "clearance offset": clearance.off,
+    }.items():
+        assert d.header.azi_reference == ref, name
+        assert d.header.vertical_section_azimuth == pytest.approx(
+            s.header.vertical_section_azimuth), name
+        section = (d.pos_nev[:, :2] - np.asarray(d.start_nev)[:2]) @ along
+        if name in ("slice", "tvd"):
+            np.testing.assert_allclose(d.vertical_section, section, atol=1e-6,
+                                       err_msg=name)
+        d.set_vertical_section(150.0 + TO_REF[ref])
+        moved = d.vertical_section
+        d.header.azi_reference = "grid"
+        d.set_vertical_section(150.0)
+        np.testing.assert_allclose(moved, d.vertical_section, atol=1e-6,
+                                   err_msg=name)
+    assert projected.err is not None
+    np.testing.assert_allclose(projected.cov_nev[0], s.cov_nev[-1], rtol=1e-6)
