@@ -529,12 +529,12 @@ If your work uses the **analytical curve-hold-curve point-to-target solver** (`w
 
 If your work uses the **kick-tolerance engine** (`welleng.kick_tolerance`), please also cite:
 
-> Corcutt, J. (2026). *The welleng kick-tolerance engine: derivation, provenance and public validation against published methods.* Zenodo. <https://doi.org/10.5281/zenodo.21412387>
+> Corcutt, J. (2026). *Kick tolerance over the whole path of the bubble: derivation and comparison with published methods.* Zenodo. <https://doi.org/10.5281/zenodo.21412387>
 
 ```bibtex
 @misc{corcutt2026kicktolerance,
   author    = {Corcutt, Jonathan},
-  title     = {The welleng kick-tolerance engine: derivation, provenance and public validation against published methods},
+  title     = {Kick tolerance over the whole path of the bubble: derivation and comparison with published methods},
   year      = {2026},
   publisher = {Zenodo},
   doi       = {10.5281/zenodo.21412387},
