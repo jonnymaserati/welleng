@@ -43,9 +43,9 @@ If your work relies on a specific method, please **also** cite the relevant pape
   (2026). *A Note on the Well Trajectory Tortuosity Index: Non-Independence of
   the Inclination–Azimuth Combination, and a Dimensionless Form.* Zenodo.
   [doi:10.5281/zenodo.21206270](https://doi.org/10.5281/zenodo.21206270)
-- **Kick-tolerance engine (derivation, provenance, validation)** — Corcutt, J.
-  (2026). *The welleng kick-tolerance engine: derivation, provenance and public
-  validation against published methods.* Zenodo.
+- **Kick tolerance (derivation, comparison with published methods)** — Corcutt, J.
+  (2026). *Kick tolerance over the whole path of the bubble: derivation and
+  comparison with published methods.* Zenodo.
   [doi:10.5281/zenodo.21412387](https://doi.org/10.5281/zenodo.21412387)
 - **ISCWSA extended-course-length (XCL) own-only recast** — Corcutt, J. (2026).
   *The ISCWSA Extended-Course-Length Error as an Own-Only Angle Error:

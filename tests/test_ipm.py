@@ -4,6 +4,8 @@ Uses a small synthetic model in the IPM format — no third-party/vendor error m
 """
 import textwrap
 
+import pytest
+
 from welleng.exchange.ipm import read_ipm, loads_ipm, IPMModel, IPMTerm
 
 
@@ -84,3 +86,24 @@ def test_read_ipm_from_file(tmp_path):
     p.write_text(SAMPLE)
     m = read_ipm(p)
     assert m.name == "TEST_MWD" and len(m.terms) == 6
+
+
+@pytest.mark.parametrize("row", [
+    "azref\ta\tg\td\t0,36\t1",         # a decimal comma
+    "azref\ta\tg\td\t0.36",             # no formula column
+    "azref a g d 0.36 1",                # single spaces between the columns
+    "azref\ta\tg\td\t0-15\t0.36\t1",    # a column before the value
+    "azref\ta\tg\td\tnan\t1",
+])
+def test_a_term_row_that_cannot_be_read_is_refused(row):
+    """A term left out gives too little uncertainty, so the file is refused and
+    the line named."""
+    text = "#ShortName:X\nabx\ti\ts\t-\t0.004\t1\n\n"
+    assert len(loads_ipm(text).terms) == 1
+    with pytest.raises(ValueError, match="IPM line 4"):
+        loads_ipm(text + row + "\n")
+
+
+def test_a_column_header_row_without_a_hash_is_not_a_term():
+    text = "Name\tVector\tTie-On\tUnit\tValue\tFormula\nabx\ti\ts\t-\t0.004\t1\n"
+    assert [t.name for t in loads_ipm(text).terms] == ["abx"]

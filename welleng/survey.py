@@ -2992,9 +2992,43 @@ def grid_header(header: "SurveyHeader") -> "SurveyHeader":
 
     For a survey DERIVED from another whose angles are already on grid
     (``azi_grid_rad``): building it on the original header would apply the
-    grid convergence a second time. The original header is not modified.
+    grid convergence a second time. The ``vertical_section_azimuth`` is turned
+    to grid with it, so the vertical section keeps its direction. The original
+    header is not modified.
     """
-    return derived_header(header, azi_reference="grid")
+    section = header.vertical_section_azimuth
+    if section is not None:
+        if header.azi_reference == "true":
+            section = section - header.convergence
+        elif header.azi_reference == "magnetic":
+            section = section - header.convergence + header.declination  # type: ignore[operator]
+    return derived_header(
+        header, azi_reference="grid", vertical_section_azimuth=section
+    )
+
+
+def _azi_from_grid(azi_grid_rad: ArrayLike, header: "SurveyHeader") -> np.ndarray:
+    """Grid azimuths (radians) on the north that ``header`` references.
+
+    For a survey DERIVED from another that keeps its header: the header's
+    ``azi_reference`` and ``vertical_section_azimuth`` stay as they were given.
+    """
+    azi = np.asarray(azi_grid_rad, dtype=float)
+    if header.azi_reference == "grid":
+        return azi
+    azi = azi + header.convergence
+    if header.azi_reference == "magnetic":
+        azi = azi - header.declination  # type: ignore[operator]
+    return azi
+
+
+def _azi_on_reference(survey: "Survey", azi_reference: str) -> np.ndarray:
+    """A survey's azimuths (radians) on "grid", "true" or "magnetic" north."""
+    return {
+        "grid": survey.azi_grid_rad,
+        "true": survey.azi_true_rad,
+        "magnetic": survey.azi_mag_rad,
+    }[azi_reference]
 
 
 def get_node(
@@ -3481,7 +3515,7 @@ def slice_survey(
     s = Survey(
         md=md,
         inc=inc,
-        azi=azi,
+        azi=_azi_from_grid(azi, survey.header),
         n=n,
         e=e,
         tvd=tvd,
@@ -3993,7 +4027,7 @@ def func(
         inc=inc,
         azi=azi,
         start_nev=nev[0],
-        header=survey.header
+        header=grid_header(survey.header)
     )
 
     s_nev = np.column_stack([s.n, s.e, s.tvd])
@@ -4036,6 +4070,10 @@ def from_connections(
     Parameters
     ----------
     section_data: list of dicts with section data
+    survey_header: welleng.survey.SurveyHeader (default: None)
+        Its ``azi_reference`` must name the north that the azimuths of the
+        connections are on: "grid" where they come from positions or NEV
+        vectors, as in the header made when None is given.
     start_nev: (3) array of floats (default: [0,0,0])
         The starting position in NEV coordinates.
     radius: float (default: 10)
@@ -4319,7 +4357,7 @@ def interpolate_survey_tvd(
     s_interp = Survey(
         md=md,
         inc=inc,
-        azi=azi,
+        azi=_azi_from_grid(azi, survey.header),
         interpolated=interpolated,
         deg=False,
         header=survey.header
@@ -4481,16 +4519,24 @@ def project_to_target(
             node_bit, node_target, dls_design
         )
     )
-    survey_to_target = from_connections(
+    # the connectors' azimuths are on grid; the path is returned on the
+    # survey's own header
+    path = from_connections(
         connectors,
         step=step,
-        survey_header=survey.header,
-        start_cov_nev=cov_nev,
-        radius=survey.radius[-1], deg=False, error_model=survey.error_model,
+        survey_header=grid_header(survey.header),
+        radius=survey.radius[-1], deg=False,
         depth_unit=survey.header.depth_unit,  # type: ignore[arg-type]
         surface_unit=survey.header.surface_unit  # type: ignore[arg-type]
     )
-    return survey_to_target
+    return Survey(
+        md=path.md, inc=path.inc_rad,
+        azi=_azi_from_grid(path.azi_grid_rad, survey.header),
+        start_nev=path.start_nev, start_xyz=path.start_xyz,
+        start_cov_nev=cov_nev, deg=False, radius=path.radius,
+        header=survey.header, error_model=survey.error_model,
+        unit=path.unit, interpolated=path.interpolated
+    )
 
 
 class SurveyData:
@@ -4513,9 +4559,7 @@ class SurveyData:
         self.header = survey.header
         self.md = survey.md
         self.inc = survey.inc_rad
-        self.azi = getattr(
-            survey, f"azi_{getattr(self.header, 'azi_reference')}_rad"
-        )
+        self.azi = _azi_on_reference(survey, self.header.azi_reference)
         self.start_nev = survey.start_nev
         self.start_xyz = survey.start_xyz
         self.cov_nev = survey.cov_nev
@@ -4536,9 +4580,7 @@ class SurveyData:
         self.azi = np.hstack(
             (
                 self.azi,
-                getattr(
-                    survey, f"azi_{getattr(self.header, 'azi_reference')}_rad"
-                )[1:]
+                _azi_on_reference(survey, self.header.azi_reference)[1:]
             )
         )
         self.cov_nev = np.hstack(

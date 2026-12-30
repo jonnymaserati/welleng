@@ -23,15 +23,8 @@ import numpy as np
 import welleng as we
 
 from .interpreter import evaluate_formula
+from .propagation import propagation_mode
 from . import tool_errors as TE
-
-
-PROP_MODE_REVERSE = {
-    "Random": "random",
-    "Systematic": "systematic",
-    "Global": "global",
-    "Well": "well",
-}
 
 
 # OWSG xlsx publishes magnitudes in their declared natural unit
@@ -197,7 +190,7 @@ def compare_model(json_path: str, survey, *,
         unit = term.get("units") or term.get("unit") or "-"
         scale = _MAG_UNIT_TO_BASE.get(unit, 1.0)
         mag_si = mag * scale
-        prop_mode = PROP_MODE_REVERSE.get(term["propagation_mode"], "systematic")
+        prop_mode = propagation_mode(term["propagation_mode"], name)
         # Prefer the OWSG-stamped weight-function name (column 'Wt.Fn.'
         # from the source xlsx); fall back to deriving from the term
         # code (Code -> Wt.Fn. equivalence holds for most simple terms).

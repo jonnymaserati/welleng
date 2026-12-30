@@ -128,7 +128,7 @@ class ErrorModel():
                 The error source code identifier.
             propagation : str
                 Propagation type ('systematic', 'random', 'global',
-                or 'within_pad').
+                or 'well').
             e_DIA : numpy.ndarray
                 Error vectors in Depth-Inclination-Azimuth coordinates.
             cov_DIA : numpy.ndarray
@@ -797,7 +797,7 @@ class ErrorModel():
         biases f->0 by ~1 leg. With ``qi = drk(i->q).e_DIA[i]``,
         ``qj = drk(i->q).e_DIA[i+1]``, ``coup = drkplus1(i->q).e_DIA[i]``:
 
-        - systematic/global/well/within_pad (correlated vector sum):
+        - systematic/global/well (correlated vector sum):
           ``sigma(q) = (1-f) qi + f qj + sigma_e_NEV[i] + coup``,
           contributing ``outer(sigma(q))``.
         - random (two INDEPENDENT measurements -> two outer products):
@@ -994,7 +994,7 @@ class ErrorModel():
         # `cov_NEV - outer(e_NEV_star, e_NEV_star)` part is pre-summed.
         g_i = e_star_i[rand] + coup[rand] + (1.0 - f) * qi[rand]
         g_j = f * qj[rand]
-        # systematic / global / well / within_pad: correlated vector sum.
+        # systematic / global / well: correlated vector sum.
         sg = ((1.0 - f) * qi[~rand] + f * qj[~rand]
               + sig_i[~rand] + coup[~rand])
         terms = {} if per_source else None
@@ -1115,7 +1115,7 @@ class ErrorModel():
             # frame
             e_NEV = self._to_position_frame(e_NEV)
             e_NEV_star = self._to_position_frame(e_NEV_star)
-            if propagation in ('systematic', 'global', 'within_pad', 'well'):
+            if propagation in ('systematic', 'global', 'well'):
                 # ``sigma_e_NEV`` stays the global systematic running sum (it
                 # is consumed by ``clearance.py``). When ``sections`` is given
                 # -- only for a ``carry_only`` random init seed under the
@@ -1141,7 +1141,9 @@ class ErrorModel():
                         ), axis=0)
                     )
             else:
-                return
+                raise ValueError(
+                    f"Error term {code!r}: unknown propagation mode "
+                    f"{propagation!r}.")
 
             return ErrorModel.Error(
                 code,

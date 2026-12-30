@@ -75,19 +75,19 @@ minimum curvature, modified tortuosity index, torque and drag, KPI.*
 
 ---
 
-## The welleng Kick-Tolerance Engine: Derivation, Provenance and Public Validation
+## Kick Tolerance over the Whole Path of the Bubble: Derivation and Comparison with Published Methods
 
 Jonathan Corcutt (2026). **DOI: [10.5281/zenodo.21412387](https://doi.org/10.5281/zenodo.21412387)**.
 
-The maximum tolerable gas influx for a well design follows from the pore- and
-fracture-pressure envelope, the casing and hole geometry and the mud weight, with a single
-gas bubble migrated to the weakest exposed point. This note documents what the engine is
-built from and reproduces the worked examples of the published methods (Thorogood et al.,
-SPE-208788-PA; Kiani Nassab et al., SPE-202426-PA; Santos et al., SPE/IADC-140113-MS and
-SPE-159175-MS), with a Hall–Yarborough real-gas Z-factor, and demonstrates it end to end on
-public Volve data.
+Kick tolerance is the largest influx that a well can take and still circulate out without
+breaking the formation anywhere in the open hole. The paper derives it for a single bubble
+of gas, first in closed form with the bubble at the casing shoe, then for every position of
+the bubble on its way up, because the depth that breaks is not always where the gas is. It
+shows how the hole geometry, the inclination and the gas temperature move the answer,
+compares the results with three published methods, and gives ten test wells with their
+results.
 
-*Keywords: kick tolerance, well control, MAASP, influx, gas migration, pore pressure, fracture pressure, casing design, real-gas Z-factor.*
+*Keywords: kick tolerance, well control, gas kick, influx, gas migration, MAASP, well design, casing design, pore pressure, fracture pressure, real gas, directional drilling.*
 
 ---
 

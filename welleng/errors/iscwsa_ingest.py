@@ -20,6 +20,8 @@ from typing import Any
 
 import numpy as np
 
+from .propagation import propagation_mode
+
 
 # Readme revision lines look like "Revision 5.11" (no colon). The
 # ``Revision: 1.1`` line refers to the Readme's own format and is ignored.
@@ -56,14 +58,6 @@ except ImportError:
     Worksheet = Any  # type: ignore
 
 
-PROPAGATION_MAP = {
-    "R": "random",
-    "S": "systematic",
-    "G": "global",
-    "W": "within_pad",
-}
-
-
 @dataclass
 class ErrorTerm:
     no: int
@@ -89,7 +83,7 @@ class ErrorTerm:
 
     @property
     def propagation_name(self) -> str:
-        return PROPAGATION_MAP.get(self.propagation, self.propagation)
+        return propagation_mode(self.propagation, self.code)
 
     @property
     def magnitude_si(self) -> float:
@@ -539,6 +533,6 @@ def to_legacy_codes_dict(example: ISCWSAExample) -> dict[str, Any]:
             "function": t.wt_fn.replace("-", "_"),
             "magnitude": t.magnitude_si,
             "unit": t.unit_si,
-            "propagation": PROPAGATION_MAP.get(t.propagation, "systematic"),
+            "propagation": propagation_mode(t.propagation, t.code),
         }
     return {"header": header_out, "codes": codes}

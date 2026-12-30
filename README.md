@@ -127,13 +127,23 @@ cov = survey.err.errors.cov_NEVs       # NEV covariance per station
 
 ### New in 0.31
 
-> **If you use the kick-tolerance engine, update to 0.31.2.** In earlier versions
-> `analytical_kick_tolerance` read too high (more influx than the well tolerates) in two
-> cases: with a temperature that changes over the open hole (on one example 66.2 bbl, where
-> a column integrated with its own temperature gives 64.5), and, in the `"exact"` mode, with
-> a section break inside the gas bubble (up to 0.84 %). `KickInputs.from_survey` could
-> also read too high where the inclination changes over the open hole; it now refuses such a
-> survey.
+> **If you use `SurveyComposition`, or a clearance with `kop_depth`, update to 0.31.3.**
+> Earlier versions left out an error model's Well by Well terms (declination, for one), so
+> the position uncertainty was too small: in a composed survey for a model loaded by name (up
+> to 8 % on the models compared), and below the KOP for a model passed as a dictionary or read
+> from an IPM file (separation factor up to 5 % too high). They also converted azimuths on
+> true or magnetic north to grid twice, which moves both results, up or down, unless the
+> convergence (and the declination, for magnetic) is zero; `project_to_target` missed its
+> target for the same reason.
+
+> **If you use the kick-tolerance engine, update to 0.31.3.** In earlier versions
+> `analytical_kick_tolerance` read too high (more influx than the well tolerates) in three
+> cases: with `check_depths` and a long tight section, such as drill collars, at the bottom
+> of the hole (up to 13 % on the wells compared; fixed in 0.31.3); with a temperature that
+> changes over the open hole (on one example 66.2 bbl, where a column integrated with its own
+> temperature gives 64.5); and, in the `"exact"` mode, with a section break inside the gas
+> bubble (up to 0.84 %). `KickInputs.from_survey` could also read too high where the
+> inclination changes over the open hole; it now refuses such a survey.
 
 - **NEV covariances are in grid north (breaking)**, the axes of the survey positions. Results
   change only where the grid convergence is not zero.
@@ -520,12 +530,12 @@ If your work uses the **analytical curve-hold-curve point-to-target solver** (`w
 
 If your work uses the **kick-tolerance engine** (`welleng.kick_tolerance`), please also cite:
 
-> Corcutt, J. (2026). *The welleng kick-tolerance engine: derivation, provenance and public validation against published methods.* Zenodo. <https://doi.org/10.5281/zenodo.21412387>
+> Corcutt, J. (2026). *Kick tolerance over the whole path of the bubble: derivation and comparison with published methods.* Zenodo. <https://doi.org/10.5281/zenodo.21412387>
 
 ```bibtex
 @misc{corcutt2026kicktolerance,
   author    = {Corcutt, Jonathan},
-  title     = {The welleng kick-tolerance engine: derivation, provenance and public validation against published methods},
+  title     = {Kick tolerance over the whole path of the bubble: derivation and comparison with published methods},
   year      = {2026},
   publisher = {Zenodo},
   doi       = {10.5281/zenodo.21412387},

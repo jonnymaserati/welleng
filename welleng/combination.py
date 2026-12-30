@@ -415,7 +415,7 @@ def combine_surveys(
         raise ValueError(f"space must be 'nev' or 'dia', got {space!r}")
 
     if space == "dia":
-        from .survey import Survey
+        from .survey import Survey, grid_header
         if exclude_dia is None:                    # auto XCL handling
             both_dia = all(
                 getattr(s.header, "xcl_representation", "nev_direct") == "dia"
@@ -440,7 +440,7 @@ def combine_surveys(
         if not return_trajectory:
             return replace(base, cov_dia=cov_dia)
         rec = Survey(md=mds, inc=np.degrees(inc_f), azi=np.degrees(azi_f),
-                     header=survey_a.header, deg=True)
+                     header=grid_header(survey_a.header), deg=True)
         pos = np.column_stack([rec.n, rec.e, rec.tvd])
         return replace(base, md=mds, inc=np.degrees(inc_f), azi=np.degrees(azi_f),
                        pos_fused=pos, cov_dia=cov_dia)
@@ -458,7 +458,7 @@ def combine_surveys(
     return replace(fused, md=mds, inc=inc0, azi=azi0)
 
 
-_CORR_MODES = ("systematic", "global", "well", "within_pad")
+_CORR_MODES = ("systematic", "global", "well")
 
 
 def covariance_block(survey, exclude=None):
@@ -468,7 +468,7 @@ def covariance_block(survey, exclude=None):
     per-station ellipsoids, the single block matrix whose diagonal (3, 3) blocks
     are the per-station covariance (equal to ``survey.err.cov_NEVs``) and whose
     off-diagonal blocks are the cross-station correlation from the shared
-    (systematic / global / well / within_pad) error sources. This is the object
+    (systematic / global / well) error sources. This is the object
     that lets a constraint at one station propagate to the whole well.
 
     The covariated method of Bulychenkov (2026), *Covariance EOU: A Joint-Covariance

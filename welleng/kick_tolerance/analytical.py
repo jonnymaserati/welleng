@@ -15,7 +15,8 @@ Density convention (the ``gas_density_mode`` switch, shared with the engine):
   placed at that lightest, constant density (longest column -> highest shallow
   loading -> lowest KT). This is the INHERENT CONSERVATISM of the numeric
   single-bubble model; the analytical solver reproduces that safe-side bound
-  exactly. Default.
+  exactly, except where the gas top stands at a change in the hole while another
+  depth binds: there it takes the real column in both modes. Default.
 * ``"exact"`` -- integrate the TRUE (pressure-dependent) gas density up the
   column. This is MORE ACCURATE -- it recovers the real tolerance the conservative
   bound forfeits. It is not "less conservative"; it is the accurate value, without
@@ -71,6 +72,7 @@ import numpy as np
 
 from .migration import (
     G_PSI_PER_PPG_FT,
+    P_ATM_PSI,
     WellSection,
     _as_ppg_callable,
     _fill_up,
@@ -197,9 +199,12 @@ def max_influx_contained_at_surface(
     P_bh, T_bh_r, Z_bh, rho_bh = _resolve_bh_state(gas_bh_state, bhp_psi)
     temp_fn = _as_temp_callable(temp_profile, T_bh_r)
 
-    P_s = float(burst_pressure_psi)
+    # Absolute from here on: the gas law needs it, the mud balance is unchanged.
+    P_s = float(burst_pressure_psi) + P_ATM_PSI
+    bhp_abs = bhp_psi + P_ATM_PSI
+    P_bh += P_ATM_PSI
     # No influx at all: a full mud column already puts surface at BHP - rho.g.TD.
-    if P_s <= bhp_psi - g * rho_mud_ppg * td:
+    if P_s <= bhp_abs - g * rho_mud_ppg * td:
         return 0.0
 
     T_c = float(temp_fn(0.5 * td))
@@ -212,7 +217,7 @@ def max_influx_contained_at_surface(
         prev = L
         for _ in range(40):                   # inner: Newton on the balance
             e = np.exp(k * L)
-            f = P_s * e + g * rho_mud_ppg * (td - L) - bhp_psi
+            f = P_s * e + g * rho_mud_ppg * (td - L) - bhp_abs
             df = P_s * k * e - g * rho_mud_ppg
             if abs(df) < 1e-12:
                 break
@@ -368,9 +373,10 @@ def _top_for_bottom(gas_bottom, influx_bbl_bh, sections_sorted, bottom_tvd, *,
       so treat it with the operator's own margin.
     """
     P_bh, T_bh_r, Z_bh, rho_bh = gas_bh
+    P_bh += P_ATM_PSI                                     # absolute, as is P_gb
     g = G_PSI_PER_PPG_FT
     zf = z_fn or _z                                       # H-Y default, else provider
-    P_gb = max(bhp_psi - g * rho_mud_ppg * (bottom_tvd - gas_bottom), 1.0)
+    P_gb = max(bhp_psi - g * rho_mud_ppg * (bottom_tvd - gas_bottom), 1.0) + P_ATM_PSI
 
     if gas_density_mode == "exact":
         P = P_gb
@@ -411,7 +417,7 @@ def _top_for_bottom(gas_bottom, influx_bbl_bh, sections_sorted, bottom_tvd, *,
         Ve = influx_bbl_bh * (P_bh * Z_gt * T_gt) / (max(P_gt, 1.0) * Z_bh * T_bh_r)
         gas_top = _fill_up(gas_bottom, Ve, sections_sorted)
         rho_top = rho_bh * max(P_gt, 1.0) * Z_bh * T_bh_r / (P_bh * Z_gt * T_gt)  # ppg
-        P_new = max(P_gb - rho_top * g * (gas_bottom - gas_top), 1.0)
+        P_new = max(P_gb - rho_top * g * (gas_bottom - gas_top), 1.0 + P_ATM_PSI)
         if abs(P_new - P_gt) < 1e-4:
             P_gt = P_new
             break
@@ -543,14 +549,14 @@ def analytical_kick_tolerance(
             t_surf = float(temp_profile(0.0)) if callable(temp_profile) else (
                 float(geothermal(0.0)) if callable(geothermal) else t_bh)
             table = ZTable(gas_composition,
-                           (14.7, bhp_psi * 1.1),
+                           (P_ATM_PSI, bhp_psi * 1.1 + P_ATM_PSI),
                            (min(t_surf, t_bh) - 5.0, max(t_surf, t_bh) + 5.0))
         z_fn = lambda p, t: float(table.z(p, t))          # noqa: E731
         # bottom-hole anchor from the same fluid if the user didn't supply Z/rho
         P_bh0 = gas_bh_state[0] if gas_bh_state[0] is not None else bhp_psi
         T_bh0 = gas_bh_state[1]
-        Z_bh0 = gas_bh_state[2] if gas_bh_state[2] is not None else float(table.z(P_bh0, T_bh0))
-        rho_bh0 = gas_bh_state[3] if gas_bh_state[3] is not None else float(table.rho_ppg(P_bh0, T_bh0))
+        Z_bh0 = gas_bh_state[2] if gas_bh_state[2] is not None else float(table.z(P_bh0 + P_ATM_PSI, T_bh0))
+        rho_bh0 = gas_bh_state[3] if gas_bh_state[3] is not None else float(table.rho_ppg(P_bh0 + P_ATM_PSI, T_bh0))
         gas_bh_state = (P_bh0, T_bh0, Z_bh0, rho_bh0)
     gas_bh = _resolve_bh_state(gas_bh_state, bhp_psi)
     zf = z_fn or _z                                       # Z(P,T): H-Y default, else provider
@@ -644,13 +650,19 @@ def analytical_kick_tolerance(
     # casing and does not limit the influx.
     top_pins = [b for b in bset if 0.0 < b < bottom_tvd
                 and any(s.is_open_hole and s.top_tvd <= b <= s.bottom_tvd for s in ss)]
+    # The gas can stand at every one of these, whichever depths are checked.
+    gas_tops = list(top_pins)
     if check_arr is not None:
         # Family 1/4 (gas-top-at-d) enforces FP AT d, so it must also be pinned to
-        # the checked set; gas BOTTOM enumeration (bottom_pins) is left untouched.
+        # the checked set; the gas positions (gas_tops, bottom_pins) are not.
         top_pins = [float(x) for x in check_arr if 0.0 < x < bottom_tvd]
 
     P_bh, T_bh_r, Z_bh, rho_bh = gas_bh
     g = G_PSI_PER_PPG_FT
+    # The closed forms below work in ABSOLUTE pressure, which the gas law needs:
+    # one atmosphere on every pressure leaves the mud balance unchanged.
+    P_bh += P_ATM_PSI
+    bhp_abs = bhp_psi + P_ATM_PSI
 
     def _breach_v_gas_top(d):
         """CLOSED-FORM influx at which the imposed pressure at gas-top depth ``d``
@@ -675,8 +687,8 @@ def analytical_kick_tolerance(
         ``test_conservative_matches_migration_standard`` -- analytical <= march + tol.
         If this FP-only solve ever over-reported by missing a pore-side binding, the
         analytical result would exceed the march and that test would fail."""
-        FP = ppg_to_psi(fp_fn(np.array([d]))[0], d)
-        A = bhp_psi - g * rho_mud_ppg * (bottom_tvd - d)      # mud pressure at d
+        FP = ppg_to_psi(fp_fn(np.array([d]))[0], d) + P_ATM_PSI
+        A = bhp_abs - g * rho_mud_ppg * (bottom_tvd - d)      # mud pressure at d
         b = g * rho_mud_ppg
         if FP <= A:
             return None                                        # already >= FP with no gas
@@ -769,21 +781,21 @@ def analytical_kick_tolerance(
         """
         if not (d < z < bottom_tvd):
             return None
-        FPd = ppg_to_psi(fp_fn(np.array([d]))[0], d)
+        FPd = ppg_to_psi(fp_fn(np.array([d]))[0], d) + P_ATM_PSI
         bm = g * rho_mud_ppg
         T_d = float(temp_fn(z))
         P_z_target = FPd + bm * (z - d)        # gas-top pressure the envelope demands
-        if P_z_target <= 0.0:
+        if P_z_target <= P_ATM_PSI:
             return None
 
         gb, k = min(z + 1.0, bottom_tvd), None
         for _ in range(30):                    # outer: Z at the column mean pressure
-            P_gb = bhp_psi - bm * (bottom_tvd - gb)
+            P_gb = bhp_abs - bm * (bottom_tvd - gb)
             Z_c = zf(max(0.5 * (P_gb + P_z_target), 1.0), T_d)
             k = g * rho_bh * Z_bh * T_bh_r / (P_bh * Z_c * T_d)
             prev = gb
             for _ in range(30):                # inner: Newton on P(z) - target
-                P_gb = bhp_psi - bm * (bottom_tvd - gb)
+                P_gb = bhp_abs - bm * (bottom_tvd - gb)
                 e = np.exp(-k * (gb - z))
                 f = P_gb * e - P_z_target
                 df = bm * e - P_gb * k * e
@@ -804,7 +816,7 @@ def analytical_kick_tolerance(
         # satisfied before believing the answer -- an unreachable gas-top pressure
         # (P_z_target above anything the column can deliver) otherwise yields a
         # spurious tiny influx and collapses the kick tolerance.
-        resid = (bhp_psi - bm * (bottom_tvd - gb)) * np.exp(-k * (gb - z)) - P_z_target
+        resid = (bhp_abs - bm * (bottom_tvd - gb)) * np.exp(-k * (gb - z)) - P_z_target
         if abs(resid) > 1e-6 * max(1.0, abs(P_z_target)):
             return None
 
@@ -844,11 +856,11 @@ def analytical_kick_tolerance(
 
         Returns ``(V, gas_top)`` or None when no such config fits the hole.
         """
-        P_b = bhp_psi - g * rho_mud_ppg * (bottom_tvd - b)
-        if P_b <= 0.0:
+        P_b = bhp_abs - g * rho_mud_ppg * (bottom_tvd - b)
+        if P_b <= P_ATM_PSI:
             return None
-        FPd = ppg_to_psi(fp_fn(np.array([d]))[0], d)
-        C = FPd - bhp_psi + g * rho_mud_ppg * (bottom_tvd - d)
+        FPd = ppg_to_psi(fp_fn(np.array([d]))[0], d) + P_ATM_PSI
+        C = FPd - bhp_abs + g * rho_mud_ppg * (bottom_tvd - d)
         bm = g * rho_mud_ppg
         T_d = float(temp_fn(d))
 
@@ -962,7 +974,7 @@ def analytical_kick_tolerance(
     # OFF-DIAGONAL: gas TOP pinned at a boundary while a DIFFERENT depth binds.
     # With a long tight bottom section the gas top sits on the BHA-top boundary and
     # the shoe is what breaches; that pairing is on neither diagonal above.
-    for zt in top_pins:
+    for zt in sorted(set(gas_tops) | set(top_pins)):
         for d in _env_d:
             if float(d) >= float(zt):
                 continue
@@ -1084,8 +1096,9 @@ def analytical_kick_tolerance(
         T_local = float(temp_fn(gas_top))
         gas_len_md = 0.0
         for _ in range(100):
-            Z = zf(P_rep, T_local)
-            V = v_bh * (P_bh * Z * T_local) / (P_rep * Z_bh * T_bh_r)
+            P_abs = P_rep + P_ATM_PSI
+            Z = zf(P_abs, T_local)
+            V = v_bh * (P_bh * Z * T_local) / (P_abs * Z_bh * T_bh_r)
             # The pressure loop drives off gas_bottom (TVD); the Santos length
             # criterion needs the ALONG-HOLE gas length, so we return gas_len_md
             # and discard the TVD length here.
@@ -1191,13 +1204,14 @@ def swab_worst_bit(
     g = G_PSI_PER_PPG_FT
     fp_fn = _as_ppg_callable(fp)
     P_bh, T_bh_r, Z_bh, rho_bh = _resolve_bh_state(gas_bh_state, bhp_psi)
+    P_bh += P_ATM_PSI                          # absolute, as in _length_at
     temp_fn = _as_temp_callable(temp_profile if temp_profile is not None else geothermal,
                                 T_bh_r)
 
     def _length_at(d):
         """Cap-independent gas length with the bubble top pinned at ``d``."""
-        FP = ppg_to_psi(fp_fn(np.array([d]))[0], d)
-        A = bhp_psi - g * rho_mud_ppg * (bottom_tvd - d)
+        FP = ppg_to_psi(fp_fn(np.array([d]))[0], d) + P_ATM_PSI
+        A = bhp_psi + P_ATM_PSI - g * rho_mud_ppg * (bottom_tvd - d)
         bm = g * rho_mud_ppg
         if FP <= A:
             return None

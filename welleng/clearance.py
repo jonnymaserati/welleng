@@ -16,7 +16,7 @@ from scipy.spatial.distance import cdist
 from .mesh import WellMesh, to_trimesh
 from .survey import (
     Survey, _interior_cov_nev, _interpolate_pos_nev,
-    slice_survey,
+    _azi_from_grid, slice_survey,
 )
 from .utils import NEV_to_HLA
 
@@ -115,7 +115,8 @@ def _kop_rule(error):
     """How a source is re-zeroed at a sidetrack's KOP (ISCWSA paragraph 81):
     ``"systematic"`` or ``"random"`` (its accumulation from the KOP down),
     ``"systematic_depth"`` or ``"random_depth"`` (a depth-scale term, kept
-    whole below the KOP), or ``None`` (not carried below it).
+    whole below the KOP). Raises ``ValueError`` on a mode it does not know, so
+    no term is left out.
 
     A depth-scale term (``e_DIA`` with only D non-zero) accumulates with
     absolute MD, so its increment from the KOP would understate it."""
@@ -125,11 +126,13 @@ def _kop_rule(error):
         and np.all(np.abs(e_dia[:, 1:]) < 1e-10)
         and np.any(np.abs(e_dia[:, 0]) > 1e-10)
     )
-    if error.propagation in ('systematic', 'global', 'within_pad'):
+    if error.propagation in ('systematic', 'global', 'well'):
         return "systematic_depth" if depth_only else "systematic"
     if error.propagation == 'random':
         return "random_depth" if depth_only else "random"
-    return None
+    raise ValueError(
+        f"Error term {error.code!r}: unknown propagation mode "
+        f"{error.propagation!r}; it cannot be carried below the KOP.")
 
 
 def _radius_on_leg(radius, i, t):
@@ -398,7 +401,9 @@ class Clearance:
             self.ref = Survey(
                 md=self.reference.md[self.kop_index:],
                 inc=self.reference.inc_rad[self.kop_index:],
-                azi=self.reference.azi_grid_rad[self.kop_index:],
+                azi=_azi_from_grid(
+                    self.reference.azi_grid_rad[self.kop_index:],
+                    self.reference.header),
                 n=self.reference.n[self.kop_index:],
                 e=self.reference.e[self.kop_index:],
                 tvd=self.reference.tvd[self.kop_index:],
@@ -1092,7 +1097,7 @@ class IscwsaClearance(Clearance):
         self.off = Survey(
             md=md,
             inc=inc,
-            azi=azi,
+            azi=_azi_from_grid(azi, self.offset.header),
             n=n,
             e=e,
             tvd=tvd,
