@@ -136,13 +136,14 @@ cov = survey.err.errors.cov_NEVs       # NEV covariance per station
 > convergence (and the declination, for magnetic) is zero; `project_to_target` missed its
 > target for the same reason.
 
-> **If you use the kick-tolerance engine, update to 0.31.2.** In earlier versions
-> `analytical_kick_tolerance` read too high (more influx than the well tolerates) in two
-> cases: with a temperature that changes over the open hole (on one example 66.2 bbl, where
-> a column integrated with its own temperature gives 64.5), and, in the `"exact"` mode, with
-> a section break inside the gas bubble (up to 0.84 %). `KickInputs.from_survey` could
-> also read too high where the inclination changes over the open hole; it now refuses such a
-> survey.
+> **If you use the kick-tolerance engine, update to 0.31.3.** In earlier versions
+> `analytical_kick_tolerance` read too high (more influx than the well tolerates) in three
+> cases: with `check_depths` and a long tight section, such as drill collars, at the bottom
+> of the hole (up to 13 % on the wells compared; fixed in 0.31.3); with a temperature that
+> changes over the open hole (on one example 66.2 bbl, where a column integrated with its own
+> temperature gives 64.5); and, in the `"exact"` mode, with a section break inside the gas
+> bubble (up to 0.84 %). `KickInputs.from_survey` could also read too high where the
+> inclination changes over the open hole; it now refuses such a survey.
 
 - **NEV covariances are in grid north (breaking)**, the axes of the survey positions. Results
   change only where the grid convergence is not zero.

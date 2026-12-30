@@ -15,7 +15,8 @@ Density convention (the ``gas_density_mode`` switch, shared with the engine):
   placed at that lightest, constant density (longest column -> highest shallow
   loading -> lowest KT). This is the INHERENT CONSERVATISM of the numeric
   single-bubble model; the analytical solver reproduces that safe-side bound
-  exactly. Default.
+  exactly, except where the gas top stands at a change in the hole while another
+  depth binds: there it takes the real column in both modes. Default.
 * ``"exact"`` -- integrate the TRUE (pressure-dependent) gas density up the
   column. This is MORE ACCURATE -- it recovers the real tolerance the conservative
   bound forfeits. It is not "less conservative"; it is the accurate value, without
@@ -649,9 +650,11 @@ def analytical_kick_tolerance(
     # casing and does not limit the influx.
     top_pins = [b for b in bset if 0.0 < b < bottom_tvd
                 and any(s.is_open_hole and s.top_tvd <= b <= s.bottom_tvd for s in ss)]
+    # The gas can stand at every one of these, whichever depths are checked.
+    gas_tops = list(top_pins)
     if check_arr is not None:
         # Family 1/4 (gas-top-at-d) enforces FP AT d, so it must also be pinned to
-        # the checked set; gas BOTTOM enumeration (bottom_pins) is left untouched.
+        # the checked set; the gas positions (gas_tops, bottom_pins) are not.
         top_pins = [float(x) for x in check_arr if 0.0 < x < bottom_tvd]
 
     P_bh, T_bh_r, Z_bh, rho_bh = gas_bh
@@ -971,7 +974,7 @@ def analytical_kick_tolerance(
     # OFF-DIAGONAL: gas TOP pinned at a boundary while a DIFFERENT depth binds.
     # With a long tight bottom section the gas top sits on the BHA-top boundary and
     # the shoe is what breaches; that pairing is on neither diagonal above.
-    for zt in top_pins:
+    for zt in sorted(set(gas_tops) | set(top_pins)):
         for d in _env_d:
             if float(d) >= float(zt):
                 continue
