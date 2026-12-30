@@ -2992,9 +2992,19 @@ def grid_header(header: "SurveyHeader") -> "SurveyHeader":
 
     For a survey DERIVED from another whose angles are already on grid
     (``azi_grid_rad``): building it on the original header would apply the
-    grid convergence a second time. The original header is not modified.
+    grid convergence a second time. The ``vertical_section_azimuth`` is turned
+    to grid with it, so the vertical section keeps its direction. The original
+    header is not modified.
     """
-    return derived_header(header, azi_reference="grid")
+    section = header.vertical_section_azimuth
+    if section is not None:
+        if header.azi_reference == "true":
+            section = section - header.convergence
+        elif header.azi_reference == "magnetic":
+            section = section - header.convergence + header.declination  # type: ignore[operator]
+    return derived_header(
+        header, azi_reference="grid", vertical_section_azimuth=section
+    )
 
 
 def _azi_from_grid(azi_grid_rad: ArrayLike, header: "SurveyHeader") -> np.ndarray:

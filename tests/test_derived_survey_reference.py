@@ -14,7 +14,8 @@ from welleng.combination import combine_surveys
 from welleng.composition import SurveyComposition, SurveySection
 from welleng.node import Node
 from welleng.survey import (
-    Survey, SurveyHeader, func, interpolate_survey_tvd, project_to_target,
+    Survey, SurveyHeader, func, interpolate_md, interpolate_mds,
+    interpolate_survey, interpolate_survey_tvd, project_to_target,
     slice_survey,
 )
 
@@ -158,3 +159,33 @@ def test_a_derived_survey_keeps_its_header_and_vertical_section(ref):
                                    err_msg=name)
     assert projected.err is not None
     np.testing.assert_allclose(projected.cov_nev[0], s.cov_nev[-1], rtol=1e-6)
+
+
+@pytest.mark.parametrize("kop", [KOP, None])
+@pytest.mark.parametrize("ref", ("grid",) + REFS)
+def test_a_survey_returned_on_grid_keeps_its_vertical_section(ref, kop):
+    """These return a grid header: its vertical section azimuth is on grid too,
+    so the section is still the path's offset along grid 150."""
+    path = _path(ref, turn=40.0)
+    given = path["header"].vertical_section_azimuth
+    s = Survey(**path, error_model="MWD+IFR1")
+    along = np.array([np.cos(np.radians(150.0)), np.sin(np.radians(150.0))])
+    clearance = IscwsaClearance(s, Survey(
+        **_path(ref), error_model="MWD+IFR1", start_nev=[50.0, 0.0, 0.0]),
+        **({} if kop is None else {"kop_depth": kop}))
+    for name, d in {
+        "composition": SurveyComposition([SurveySection(
+            **path, error_model="MWD+IFR1", tool_id="a")]).survey(),
+        "interpolate_md": interpolate_md(s, 1700.0),
+        "interpolate_mds": interpolate_mds(s, [650.0, 1700.0]),
+        "interpolate_survey": interpolate_survey(s, step=100.0),
+        "clearance ref": clearance.ref,
+        "clearance reference": clearance.reference,
+    }.items():
+        assert d.header.vertical_section_azimuth == pytest.approx(
+            np.radians(150.0 + TO_REF[d.header.azi_reference])), name
+        section = (d.pos_nev - d.pos_nev[0])[:, :2] @ along
+        np.testing.assert_allclose(d.vertical_section, section, atol=1e-6,
+                                   err_msg=name)
+    assert s.header.vertical_section_azimuth == given
+    assert s.header.azi_reference == ref
