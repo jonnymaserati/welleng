@@ -3022,6 +3022,15 @@ def _azi_from_grid(azi_grid_rad: ArrayLike, header: "SurveyHeader") -> np.ndarra
     return azi
 
 
+def _azi_on_reference(survey: "Survey", azi_reference: str) -> np.ndarray:
+    """A survey's azimuths (radians) on "grid", "true" or "magnetic" north."""
+    return {
+        "grid": survey.azi_grid_rad,
+        "true": survey.azi_true_rad,
+        "magnetic": survey.azi_mag_rad,
+    }[azi_reference]
+
+
 def get_node(
     survey: "Survey", idx: int, interpolated: bool = False
 ) -> Node:
@@ -4550,9 +4559,7 @@ class SurveyData:
         self.header = survey.header
         self.md = survey.md
         self.inc = survey.inc_rad
-        self.azi = getattr(
-            survey, f"azi_{getattr(self.header, 'azi_reference')}_rad"
-        )
+        self.azi = _azi_on_reference(survey, self.header.azi_reference)
         self.start_nev = survey.start_nev
         self.start_xyz = survey.start_xyz
         self.cov_nev = survey.cov_nev
@@ -4573,9 +4580,7 @@ class SurveyData:
         self.azi = np.hstack(
             (
                 self.azi,
-                getattr(
-                    survey, f"azi_{getattr(self.header, 'azi_reference')}_rad"
-                )[1:]
+                _azi_on_reference(survey, self.header.azi_reference)[1:]
             )
         )
         self.cov_nev = np.hstack(

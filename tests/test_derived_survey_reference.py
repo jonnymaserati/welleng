@@ -16,7 +16,7 @@ from welleng.node import Node
 from welleng.survey import (
     Survey, SurveyHeader, func, interpolate_md, interpolate_mds,
     interpolate_survey, interpolate_survey_tvd, project_to_target,
-    slice_survey,
+    slice_survey, splice_surveys,
 )
 
 CONV, DEC, KOP = 1.5, 5.0, 900.0
@@ -189,3 +189,13 @@ def test_a_survey_returned_on_grid_keeps_its_vertical_section(ref, kop):
                                    err_msg=name)
     assert s.header.vertical_section_azimuth == given
     assert s.header.azi_reference == ref
+
+
+@pytest.mark.parametrize("ref", ("grid",) + REFS)
+def test_a_well_spliced_from_its_two_parts_is_the_well(ref):
+    s = Survey(**_path(ref, turn=40.0), error_model="MWD+IFR1")
+    spliced = splice_surveys([slice_survey(s, 0, 6), slice_survey(s, 5)])
+    assert spliced.header.azi_reference == ref
+    np.testing.assert_allclose(spliced.pos_nev, s.pos_nev, atol=1e-6)
+    np.testing.assert_allclose(spliced.azi_grid_rad, s.azi_grid_rad, atol=1e-9)
+    np.testing.assert_allclose(spliced.cov_nev, s.cov_nev, rtol=1e-9)
