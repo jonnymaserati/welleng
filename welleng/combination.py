@@ -415,7 +415,7 @@ def combine_surveys(
         raise ValueError(f"space must be 'nev' or 'dia', got {space!r}")
 
     if space == "dia":
-        from .survey import Survey
+        from .survey import Survey, grid_header
         if exclude_dia is None:                    # auto XCL handling
             both_dia = all(
                 getattr(s.header, "xcl_representation", "nev_direct") == "dia"
@@ -440,7 +440,7 @@ def combine_surveys(
         if not return_trajectory:
             return replace(base, cov_dia=cov_dia)
         rec = Survey(md=mds, inc=np.degrees(inc_f), azi=np.degrees(azi_f),
-                     header=survey_a.header, deg=True)
+                     header=grid_header(survey_a.header), deg=True)
         pos = np.column_stack([rec.n, rec.e, rec.tvd])
         return replace(base, md=mds, inc=np.degrees(inc_f), azi=np.degrees(azi_f),
                        pos_fused=pos, cov_dia=cov_dia)

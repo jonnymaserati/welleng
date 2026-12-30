@@ -3993,7 +3993,7 @@ def func(
         inc=inc,
         azi=azi,
         start_nev=nev[0],
-        header=survey.header
+        header=grid_header(survey.header)
     )
 
     s_nev = np.column_stack([s.n, s.e, s.tvd])
@@ -4036,6 +4036,10 @@ def from_connections(
     Parameters
     ----------
     section_data: list of dicts with section data
+    survey_header: welleng.survey.SurveyHeader (default: None)
+        Its ``azi_reference`` must name the north that the azimuths of the
+        connections are on: "grid" where they come from positions or NEV
+        vectors, as in the header made when None is given.
     start_nev: (3) array of floats (default: [0,0,0])
         The starting position in NEV coordinates.
     radius: float (default: 10)
@@ -4484,7 +4488,7 @@ def project_to_target(
     survey_to_target = from_connections(
         connectors,
         step=step,
-        survey_header=survey.header,
+        survey_header=grid_header(survey.header),
         start_cov_nev=cov_nev,
         radius=survey.radius[-1], deg=False, error_model=survey.error_model,
         depth_unit=survey.header.depth_unit,  # type: ignore[arg-type]

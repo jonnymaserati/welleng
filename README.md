@@ -131,7 +131,10 @@ cov = survey.err.errors.cov_NEVs       # NEV covariance per station
 > Earlier versions left out an error model's Well by Well terms (declination, for one), so
 > the position uncertainty was too small: in a composed survey for a model loaded by name (up
 > to 8 % on the models compared), and below the KOP for a model passed as a dictionary or read
-> from an IPM file (separation factor up to 5 % too high).
+> from an IPM file (separation factor up to 5 % too high). They also converted azimuths on
+> true or magnetic north to grid twice, which moves both results, up or down, unless the
+> convergence (and the declination, for magnetic) is zero; `project_to_target` missed its
+> target for the same reason.
 
 > **If you use the kick-tolerance engine, update to 0.31.2.** In earlier versions
 > `analytical_kick_tolerance` read too high (more influx than the well tolerates) in two

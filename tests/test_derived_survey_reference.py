@@ -10,9 +10,12 @@ import numpy as np
 import pytest
 
 from welleng.clearance import IscwsaClearance, MahalanobisClearance
+from welleng.combination import combine_surveys
 from welleng.composition import SurveyComposition, SurveySection
+from welleng.node import Node
 from welleng.survey import (
-    Survey, SurveyHeader, interpolate_survey_tvd, slice_survey,
+    Survey, SurveyHeader, func, interpolate_survey_tvd, project_to_target,
+    slice_survey,
 )
 
 CONV, DEC, KOP = 1.5, 5.0, 900.0
@@ -27,8 +30,10 @@ BUCKETS = ("cov_nev", "cov_nev_random", "cov_nev_systematic",
 
 
 def _path(ref, turn=0.0, part=slice(None)):
-    azi = 150.0 + turn * np.clip(MD - KOP, 0.0, 600.0) / 600.0 + TO_REF[ref]
     inc = np.interp(MD, [0.0, 600.0, 1500.0], [0.0, 0.0, 60.0])
+    # a vertical station is stored with grid azimuth 0, so it is stated so here
+    azi = np.where(inc == 0.0, 0.0, 150.0 + turn * np.clip(
+        MD - KOP, 0.0, 600.0) / 600.0) + TO_REF[ref]
     return dict(md=MD[part], inc=inc[part], azi=azi[part], deg=True,
                 header=SurveyHeader(
                     b_total=55_000.0, dip=74.0, declination=DEC,
@@ -87,3 +92,34 @@ def test_a_slice_and_a_tvd_interpolation_keep_the_azimuths(ref):
     t = interpolate_survey_tvd(s, step=100.0)
     at = np.searchsorted(t.md, s.md)
     np.testing.assert_allclose(t.azi_grid_rad[at], s.azi_grid_rad, atol=1e-9)
+
+
+@pytest.mark.parametrize("ref", REFS)
+def test_two_surveys_fused_on_their_angles_keep_the_path(ref):
+    def fuse(r):
+        def well(model):
+            path = _path(r, turn=40.0)
+            path["header"].xcl_representation = "dia"
+            return Survey(**path, error_model=model)
+        return combine_surveys(well("MWD+IFR1"), well("GYRO-MWD"), MD,
+                               space="dia", return_trajectory=True)
+    a, b = fuse(ref), fuse("grid")
+    np.testing.assert_allclose(a.pos_fused, b.pos_fused, atol=1e-6)
+    # both surveys are of one path, so the fused path is that path
+    path = Survey(**_path(ref, turn=40.0))
+    np.testing.assert_allclose(a.pos_fused, path.pos_nev, atol=1e-6)
+
+
+@pytest.mark.parametrize("ref", ("grid",) + REFS)
+def test_a_projection_reaches_its_target(ref):
+    s = Survey(**_path(ref, turn=40.0))
+    target = s.pos_nev[-1] + 500.0 * s.vec_nev[-1] + np.array([60.0, 40.0, 0.0])
+    path = project_to_target(s, Node(pos=target.tolist()), dls_design=3.0)
+    np.testing.assert_allclose(path.pos_nev[-1], target, atol=1e-2)
+
+
+@pytest.mark.parametrize("ref", REFS)
+def test_control_point_error_does_not_depend_on_the_reference(ref):
+    a, b = (func(1e-3, Survey(**_path(r, turn=40.0)), True, 0.0)
+            for r in (ref, "grid"))
+    np.testing.assert_allclose(a, b, atol=1e-6)
