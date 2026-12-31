@@ -1,6 +1,7 @@
 import numpy as np
 from numpy.linalg import norm
 from copy import deepcopy
+from functools import lru_cache
 
 try:
     import trimesh
@@ -1492,8 +1493,9 @@ class MahalanobisClearance(Clearance):
 
         The wells share a hole where one of them starts inside the hole of the
         other (a sidetrack at its kick-off, or two wells from one trunk). From
-        there the factor climbs from 0 as they part. That climb is no pass, so
-        the value is the least of the factor's minima along the reference
+        there the factor climbs from 0 as they part. The climb ends where the
+        factor first falls by more than 0.001 (0.1 % above 1). It is no pass,
+        so the value is the least of the factor's minima along the reference
         after it (or before it, on the part of the reference above the
         kick-off), and of the factor at the reference's own ends. Where the
         factor only climbs, it is the one at the end of the reference. An
@@ -1525,21 +1527,159 @@ class MahalanobisClearance(Clearance):
         if not shared:
             return self.min_sf
 
+        @lru_cache(maxsize=None)
         def least_at(r):
             """The least factor at reference MD ``r`` over the whole offset."""
             point = self._at(ref, r)
-            _, leg, q = to_offset(point[0])
-            best = self._sf_point(*point, *self._at(off, q))
+
+            def at_offset(q):
+                """The factor against the offset's point at MD ``q``."""
+                return self._sf_point(*point, *self._at(off, q))
+
+            def searched(lo, hi):
+                """The least factor between two MDs of the offset."""
+                return float(optimize.minimize_scalar(
+                    at_offset, bounds=(lo, hi), method="bounded",
+                    options={"xatol": self._tol}).fun)
+
+            # the valley beside the closest point: out each way until it rises
+            _, _, q = to_offset(point[0])
+            best, ends = at_offset(q), []
+            for way, limit in ((-1.0, Omd[0]), (1.0, Omd[-1])):
+                x, v, step = q, best, 0.5
+                while x != limit:
+                    x = max(x - step, limit) if way < 0 else min(x + step, limit)
+                    last, v, step = v, at_offset(x), 2.0 * step
+                    if v > last:
+                        break
+                ends.append(x)
+            if best > 0.0:
+                best = min(best, searched(*ends))
+            # and the legs beside the best station, which can lie elsewhere
             row = self._sf_row(*point, Op, Oc, Ro)
             j = int(np.argmin(row))
             best = min(best, float(row[j]))
-            for n in {j - 1, j, leg}:
-                if best > 0.0 and 0 <= n < len(Omd) - 1:
-                    best = min(best, float(optimize.minimize_scalar(
-                        lambda q: self._sf_point(*point, *self._at(off, q)),
-                        bounds=(Omd[n], Omd[n + 1]), method="bounded",
-                        options={"xatol": self._tol}).fun))
+            for n in (j - 1, j):
+                if best > 0.0 and 0 <= n < len(Omd) - 1 and not (
+                        ends[0] <= Omd[n] and Omd[n + 1] <= ends[1]):
+                    best = min(best, searched(Omd[n], Omd[n + 1]))
             return best
+
+        r_points = self._pieces(ref)[0]
+        o_points = self._pieces(off)[0]
+        o_beside = np.array([to_ref(self._position(off, q))[2] for q in o_points])
+
+        @lru_cache(maxsize=None)
+        def reaches(k):
+            """Reference MDs at which the offset's least point comes to, and
+            leaves, its point ``k`` (a station, or the end of a piece): the
+            factor's slope changes there. Each is the root of the slope along
+            the offset on one side of the point, which falls through 0."""
+            q, out = float(o_points[k]), []
+            for near, far in ((-0.01, -0.02), (0.01, 0.02)):
+                if not (Omd[0] <= q + far <= Omd[-1]):
+                    continue
+
+                def slope(r):
+                    """Slope of the factor along the offset beside ``q``."""
+                    point = self._at(ref, float(np.clip(r, Rmd[0], Rmd[-1])))
+                    return (self._sf_point(*point, *self._at(off, q + far))
+                            - self._sf_point(*point, *self._at(off, q + near))
+                            ) / (far - near)
+
+                a = b = float(o_beside[k])
+                step = 1.0
+                while slope(a) <= 0.0 and a > Rmd[0]:
+                    a, step = a - step, 2.0 * step
+                step = 1.0
+                while slope(b) >= 0.0 and b < Rmd[-1]:
+                    b, step = b + step, 2.0 * step
+                if slope(a) > 0.0 > slope(b):
+                    out.append(float(optimize.brentq(slope, a, b, xtol=self._tol)))
+            return out
+
+        def closest_and_furthest(a, b):
+            """Reference MDs inside ``a`` to ``b`` where the scaled distance
+            between the wells turns, both wells being single arcs of little
+            turn there, and the most the factor can change on the way from one
+            of them to the other.
+
+            The vector from one to the other is then a quadratic in MD, set by
+            its values at the ends and the middle. In coordinates scaled by the
+            covariance at the middle, and with the part along the offset left
+            out (the offset's point is free to move), its squared length is a
+            quartic: the turning points are the real roots of a cubic."""
+            d, size = [], []
+            for r in (a, 0.5 * (a + b), b):
+                p, cr, _ = self._at(ref, r)
+                _, _, q = to_offset(p)
+                po, co, _ = self._at(off, q)
+                d.append(po - p)
+                if len(d) == 2:
+                    S = cr + co
+                    along = (self._position(off, min(q + 0.5, Omd[-1]))
+                             - self._position(off, max(q - 0.5, Omd[0])))
+                size.append(np.trace(cr + co))
+            floor = max(self.sigma_pa ** 2, 1e-9 * np.trace(S), 1e-12)
+            root = np.linalg.cholesky(S + floor * np.eye(3))
+            w = np.linalg.solve(root, np.array(d).T)
+            t = np.linalg.solve(root, along)
+            t = t / norm(t)
+            w = w - np.outer(t, t @ w)
+            # through the three points, x from -1 to 1
+            c2, c1, c0 = 0.5 * (w[:, 0] + w[:, 2]) - w[:, 1], 0.5 * (
+                w[:, 2] - w[:, 0]), w[:, 1]
+            x = np.roots([2.0 * c2 @ c2, 3.0 * c1 @ c2,
+                          c1 @ c1 + 2.0 * c0 @ c2, c0 @ c1])
+            x = np.sort(x[np.abs(x.imag) < 1e-6].real)
+            # the way the vector goes (its speed is highest at an end), and the
+            # growth of the uncertainty over the interval
+            way = 2.0 * max(norm(c1 - 2.0 * c2), norm(c1 + 2.0 * c2)) / self.k
+            most = way + norm(w, axis=0).max() / self.k * (
+                max(size) - min(size)) / (min(size) + 3.0 * floor)
+            return ([float(0.5 * (a + b + v * (b - a))) for v in x
+                     if -1.0 < v < 1.0], most)
+
+        def turns(a, b):
+            """Reference MDs inside ``a`` to ``b`` where the factor turns: the
+            stationary points of the polynomial through nine Chebyshev points.
+            It is taken if the one through three of them gives the other six to
+            a tenth of :attr:`_LEAST_FALL`, or its own last terms are as small;
+            the interval is halved otherwise."""
+            x = np.cos(np.pi * (np.arange(9) + 0.5) / 9.0)
+            y = np.array([least_at(float(0.5 * (a + b + v * (b - a)))) for v in x])
+            least = 0.1 * self._LEAST_FALL * max(1.0, y.min())
+            fit = np.polynomial.Chebyshev.fit(x, y, 8, domain=[-1, 1])
+            rough = np.polynomial.Chebyshev.fit(x[1::3], y[1::3], 2, domain=[-1, 1])
+            if (np.abs(fit.coef[-3:]).sum() <= least
+                    or np.abs(rough(x) - y).max() <= least):
+                v = fit.deriv().roots()
+                v = np.sort(v[np.abs(v.imag) < 1e-9].real)
+                return [float(0.5 * (a + b + u * (b - a))) for u in v if -1.0 < u < 1.0]
+            if b - a < 1.0:
+                return []
+            mid = 0.5 * (a + b)
+            return turns(a, mid) + [mid] + turns(mid, b)
+
+        def turning_points(lo, hi):
+            """Reference MDs from ``lo`` to ``hi`` (one leg), ends included,
+            between which the factor only rises or only falls, or stays above
+            ``known``."""
+            beside = np.flatnonzero((o_beside >= 2.0 * lo - hi)
+                                    & (o_beside <= 2.0 * hi - lo))
+            breaks = np.unique([*r_points, *(r for k in beside for r in reaches(k))])
+            ends = [lo, *breaks[(breaks > lo) & (breaks < hi)].tolist(), hi]
+            out = [lo]
+            for a, b in zip(ends[:-1], ends[1:]):
+                inside, most = closest_and_furthest(a, b)
+                parts = [a, *inside, b]
+                if min(least_at(r) for r in parts) - most <= known:
+                    for u, v in zip(parts[:-1], parts[1:]):
+                        if v - u > self._tol:
+                            out += [*turns(u, v), v]
+                else:
+                    out += parts[1:]
+            return out
 
         values = []
 
@@ -1551,16 +1691,18 @@ class MahalanobisClearance(Clearance):
             legs = list(legs)
             while legs and more >= 0:
                 n = legs.pop(0)
-                ends = (Rmd[n], Rmd[n + 1]) if down else (Rmd[n + 1], Rmd[n])
-                for f in np.arange(len(md) > 0, self._LEG_SAMPLES + 2) / (
-                        self._LEG_SAMPLES + 1):
-                    r = float(ends[0] + f * (ends[1] - ends[0]))
-                    if (r < start) if down else (r > start):
+                lo, hi = float(Rmd[n]), float(Rmd[n + 1])
+                lo, hi = (max(lo, start), hi) if down else (lo, min(hi, start))
+                if not hi > lo:
+                    continue
+                points = turning_points(lo, hi)
+                for r in points if down else points[::-1]:
+                    if md and r == md[-1]:
                         continue
                     md.append(r)
                     sf.append(least_at(r))
-                    if past is None and len(sf) > 1 and sf[-1] < sf[-2] - 1e-6:
-                        past = len(sf) - 2
+                    if past is None and sf[-1] < max(sf) - self._LEAST_FALL * max(1.0, max(sf)):
+                        past = int(np.argmax(sf))
                 if past is not None:
                     more -= 1
             if past is None:                    # it only climbs
@@ -1575,10 +1717,18 @@ class MahalanobisClearance(Clearance):
                         options={"xatol": self._tol}).fun))
             return legs
 
+        # A factor known to lie past the climb: the one at the end of the
+        # reference, or at the stations past a fall. Nothing above it matters.
         left = []
         n = len(Rmd) - 1
-        down = True
+        known = least_at(float(Rmd[-1]))
         first = int(np.clip(np.searchsorted(Rmd, max(shared), side="right") - 1, 0, n - 1))
+        top = np.maximum.accumulate(self.sf[first:])
+        fall = np.flatnonzero(
+            self.sf[first:] < top - self._LEAST_FALL * np.maximum(1.0, top))
+        if fall.size:
+            known = min(known, self.sf[first + fall[0] + 1:].min(initial=np.inf))
+        down = True
         left += climb(max(shared), range(first, n))
         down = False
         if min(shared) > Rmd[0]:
@@ -1605,8 +1755,9 @@ class MahalanobisClearance(Clearance):
                     values.append(least_at(float(Rmd[i])))
         return float(min(values))
 
-    #: factors taken inside each leg while the wells part (:attr:`min_sf_apart`)
-    _LEG_SAMPLES = 8
+    #: least fall of the factor (relative above 1) that ends the climb out of a
+    #: shared hole (:attr:`min_sf_apart`)
+    _LEAST_FALL = 1e-3
 
     @staticmethod
     def _position(curve, q):

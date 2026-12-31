@@ -117,6 +117,47 @@ def test_wells_that_only_part_give_the_factor_at_the_end(wells):
     assert 1.0 < c.sf[-1] <= c.min_sf_apart < 1.05 * c.sf[-1]
 
 
+@pytest.mark.parametrize("md, side, parent, kop, top, at", [
+    # the uncertainty outgrows the distance on the way to the station at 900 m
+    ([0, 300, 600, 900, 1200, 1500],
+     ([35.946, 35.946, 34.473, 27.905, 31.863, 36.982],
+      [40.0, 40.0, 31.436, 41.734, 34.339, 62.392], 0.1),
+     ([35.946, 35.946, 34.101, 31.844, 32.865, 35.485],
+      [40.0, 40.0, 42.535, 45.228, 46.029, 45.335], 0.3), 300.0, 839.0, 900.0),
+    # least 2 m before the end, where the other well's point reaches its end
+    ([0, 300, 500, 700, 900, 1100],
+     ([26.128, 26.128, 21.072, 18.207, 20.092, 20.367],
+      [40.0, 40.0, 38.236, 40.455, 38.075, 32.883], 0.15),
+     ([26.128, 26.128, 19.566, 18.279, 16.697, 20.896],
+      [40.0, 40.0, 38.412, 54.705, 26.709, 42.137], 0.1), -np.inf, 1074.0, 1098.0),
+    # a fall of 0.0015 before the station at 900 m; nothing as low after it
+    ([0, 300, 600, 900, 1200, 1500, 1800, 2100, 2400, 2700],
+     ([23.09, 23.09, 19.298, 19.684, 18.415, 18.118, 17.162, 22.604, 26.764, 24.666],
+      [40.0, 40.0, 42.856, 45.111, 50.95, 52.591, 58.439, 60.614, 63.077, 70.6], 0.1),
+     ([23.09, 23.09, 25.922, 27.045, 34.161, 34.497, 19.885, 10.809, 34.259, 33.447],
+      [40.0, 40.0, 28.236, 43.501, 64.476, 39.462, 38.726, 60.94, 47.512, 60.011], 0.1),
+     -np.inf, 884.0, 900.0),
+])
+def test_a_small_fall_while_the_wells_part_is_found(
+        md, side, parent, kop, top, at):
+    """In long legs the factor can fall a little between two stations, by 0.02,
+    0.0013 and 0.0015 here, while the wells still part. The least is past that fall."""
+    def well(angles):
+        inc, azi, radius = angles
+        header = SurveyHeader(
+            name="well", **{**HEADER, "xcl_representation": "nev_direct"})
+        return Survey(md=np.array(md, float), inc=inc, azi=azi, radius=radius,
+                      header=header, error_model="ISCWSA MWD Rev5.11")
+
+    c = MahalanobisClearance(well(side), well(parent), kop_depth=kop)
+    got, radii = c.min_sf_apart, side[2] + parent[2]
+    assert nothing_below(c.ref, c.offset, got - TOL, radii, md_from=top)
+    assert not nothing_below(c.ref, c.offset, got + TOL, radii, md_from=top)
+    # the least there is a fall of more than 0.001 from the top
+    assert not nothing_below(c.ref, c.offset, got + 1e-3, radii, md_from=at - 5.0)
+    assert c.min_sf == 0.0
+
+
 def test_a_second_overlap_is_not_taken_for_the_shared_hole(wells):
     """A sidetrack that leaves a vertical well north and comes back south in the
     same vertical plane has to cross it, and gives 0."""
