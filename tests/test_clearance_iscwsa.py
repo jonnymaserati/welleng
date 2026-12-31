@@ -1,6 +1,7 @@
 import pytest
-from welleng.survey import Survey, make_survey_header, _interpolate_pos_nev
+from welleng.survey import Survey, make_survey_header
 from welleng.clearance import IscwsaClearance, MahalanobisClearance
+from clearance_bound import nothing_below
 import numpy as np
 import json
 
@@ -143,72 +144,17 @@ def test_mahalanobis_less_conservative_than_pedal(data=data):
         assert (mah < 1.0) == (well in hits), well
 
 
-def _resample_brute(survey, step):
-    """Resample a survey's position/covariance/radius to a fine MD step (test
-    helper for the independent brute-force reference)."""
-    md = np.asarray(survey.md, float)
-    cov = np.asarray(survey.cov_nev, float).reshape(-1, 3, 3)
-    rad = np.asarray(survey.radius, float).reshape(-1)
-    mdf = np.arange(md[0], md[-1] + step, step)  # grid-lint: ok oracle samples
-    # position by minimum curvature (matches MahalanobisClearance._at); cov/rad linear
-    P = np.empty((len(mdf), 3))
-    for r, q in enumerate(mdf):
-        i = int(np.clip(np.searchsorted(md, q, side="right") - 1, 0, len(md) - 2))
-        P[r] = _interpolate_pos_nev(survey, float(q - md[i]), i)
-    C = np.empty((len(mdf), 3, 3))
-    for a in range(3):
-        for b in range(3):
-            C[:, a, b] = np.interp(mdf, md, cov[:, a, b])
-    return P, C, np.interp(mdf, md, rad)
-
-
-def _brute_force_min_sf(reference, offset, step=1.0, k=3.5, Sm=0.3, sigma_pa=0.5):
-    """Exhaustive all-pairs minimum Mahalanobis SF at a fine MD step — the
-    independent reference MahalanobisClearance must reproduce. The nearest
-    point of the hole is found by bisection, for the pairs that can hold the
-    minimum: those whose separation-rule factor, which is never higher, is
-    below the least found."""
-    Rp, Rc, Rr = _resample_brute(reference, step)
-    Op, Oc, Ro = _resample_brute(offset, step)
-    best = np.inf
-    for i in range(len(Rp)):
-        d = Op - Rp[i]
-        D = np.linalg.norm(d, axis=1)
-        S = Rc[i] + Oc + sigma_pa ** 2 * np.eye(3)
-        R = Rr[i] + Ro + Sm
-        if np.any(D <= R):
-            return 0.0
-        rule = (D - R) * D / (k * np.sqrt(np.einsum('oi,oij,oj->o', d, S, d)))
-        near = rule < best
-        if not near.any():
-            continue
-        lam, V = np.linalg.eigh(S[near])
-        x = np.einsum('oji,oj->oi', V, d[near])
-        R, lo = R[near], np.zeros(near.sum())
-        hi = R * lam[:, 2] / (D[near] - R) * (1 + 1e-9)
-        for _ in range(50):
-            nu = 0.5 * (lo + hi)
-            inside = nu * np.linalg.norm(x / (lam + nu[:, None]), axis=1) < R
-            lo, hi = np.where(inside, nu, lo), np.where(inside, hi, nu)
-        rest = x * lam / (lam + hi[:, None])     # from the hole's nearest point
-        best = min(best, float(np.sqrt((rest ** 2 / lam).sum(axis=1)).min()) / k)
-    return best
-
-
-def test_mahalanobis_matches_brute_force(data=data):
-    """MahalanobisClearance (broadphase + continuous narrowphase) agrees with an
-    exhaustive all-pairs reference sampled at 1 m to < 1e-3 — the optimisation
-    finds the TRUE minimum, not a station-sampling artefact. (The continuous
-    narrowphase can sit a fraction below the 1 m-discrete brute, because it
-    resolves the minimum *between* the 1 m samples; the two-sided bound catches
-    both that and any narrowphase regression.) Pins the paper's exactness claim."""
+def test_mahalanobis_minimum_is_proved(data=data):
+    """No pair of points on the two wells has a factor more than 1e-5 below the
+    one MahalanobisClearance reports (:func:`clearance_bound.nothing_below`),
+    and the proof fails for a value 1e-5 above it."""
     surveys = generate_surveys(data)
     reference = surveys["Reference well"]
     for well in ["01 - well", "03 - well", "05 - well", "07 - well", "11 - well"]:
         offset = surveys[well]
         got = float(np.nanmin(MahalanobisClearance(reference, offset).sf))
-        truth = _brute_force_min_sf(reference, offset, step=1.0)
-        assert abs(got - truth) < 2e-3, f"{well}: maha={got:.4f} brute={truth:.4f}"
+        assert nothing_below(reference, offset, got - 1e-5, 0.4572 + 0.3048), well
+        assert not nothing_below(reference, offset, got + 1e-5, 0.4572 + 0.3048), well
 
 
 def test_mahalanobis_equals_brooks_transform(data=data):

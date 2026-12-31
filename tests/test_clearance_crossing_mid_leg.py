@@ -74,42 +74,74 @@ def test_a_crossing_inside_a_leg_is_found(method, converge, spacing, fraction):
         assert found == pytest.approx(truth, abs=1e-4)
 
 
+def _rule_minima(p, u, v, S, R):
+    """Every local minimum of the separation rule along the line ``p + x u``
+    against a line through the origin along ``v``, as ``(x, factor)`` pairs,
+    for one combined covariance ``S`` at every point.
+
+    The closest point leaves ``w = P (p + x u)``, ``P`` the projection across
+    ``v``, so ``A = |w|^2`` and ``B = w'Sw + sigma_pa^2 A`` are quadratics in
+    ``x`` and the factor is ``(D - R) D / (k sqrt(B))``, ``D = sqrt(A)``. Its
+    derivative is 0 where ``D (2A'B - B'A) = R (A'B - B'A)``; squared, that is
+    a polynomial, whose real roots include every minimum. ``x`` is measured
+    from the crossing, as the roots lose their digits far from it."""
+    P = np.eye(3) - np.outer(v, v)
+    a = P @ u
+    x0 = -(a @ P @ p) / (a @ a)
+    b = P @ p + x0 * a
+    M = S + SIGMA_PA ** 2 * np.eye(3)
+    A = np.poly1d([a @ a, 2 * a @ b, b @ b])
+    B = np.poly1d([a @ M @ a, 2 * a @ M @ b, b @ M @ b])
+    dA, dB = A.deriv(), B.deriv()
+    left, right = 2 * dA * B - dB * A, R * (dA * B - dB * A)
+
+    def slope(x):
+        return np.sqrt(A(x)) * left(x) - right(x)
+
+    roots = (A * left ** 2 - right ** 2).roots
+    x = np.sort(roots[np.abs(roots.imag) < 1e-6].real)
+    return [(x0 + q, (np.sqrt(A(q)) - R) * np.sqrt(A(q)) / (K * np.sqrt(B(q))))
+            for q in x if slope(q - 1e-3) < 0 < slope(q + 1e-3)]
+
+
 def test_a_dip_on_each_side_of_a_crossing_is_searched():
     """An uncertainty long in one direction gives the separation rule a dip on
-    each side of a crossing. The oracle is the same factor at 0.25 m."""
+    each side of a crossing. The two legs are straight and the covariance is
+    the same everywhere, so both dips are roots of a polynomial."""
     reference, offset, _ = _pair(500.0, 0.3, 9.0, 0.1)
     s = np.sqrt(0.5)
     axes = np.array([[s, s, 0.0], [-s, s, 0.0], [0.0, 0.0, 1.0]]).T
     cov = axes @ np.diag([30.0, 0.5, 1.0]) @ axes.T
     for well in (reference, offset):
         well.cov_nev = np.tile(cov, (len(well.md), 1, 1))
-    args = dict(k=K, Sm=SM, sigma_pa=SIGMA_PA)
-    stations = IscwsaClearance(reference, offset, minimize_sf=False, **args)
-    leg = int(np.searchsorted(reference.n, offset.n[-1])) - 1
-    length = reference.md[leg + 1] - reference.md[leg]
-    x = np.arange(0.25, length, 0.25)  # grid-lint: ok brute-force oracle
-    scan = np.array([stations._get_sf_min(np.array([v]), leg, np.array([0.0, length]))
-                     for v in x])
-    dips = np.flatnonzero((scan[1:-1] < scan[:-2]) & (scan[1:-1] < scan[2:]))
-    assert np.sum(scan[1:-1][dips] < 1.5) >= 2
-    found = np.nanmin(IscwsaClearance(reference, offset, **args).sf)
-    assert found <= scan.min() + 1e-6
+    end = np.array([offset.n[-1], offset.e[-1], offset.tvd[-1]])
+    leg = int(np.searchsorted(reference.n, end[0])) - 1
+    start = np.array([reference.n[leg], reference.e[leg], reference.tvd[leg]])
+    dips = _rule_minima(start - end, reference.vec_nev[leg], offset.vec_nev[-1],
+                        2.0 * cov, 2 * RADIUS + SM)
+    assert len(dips) == 2
+    assert all(0.0 < x < 500.0 and v < 1.5 for x, v in dips)
+    c = IscwsaClearance(reference, offset, k=K, Sm=SM, sigma_pa=SIGMA_PA)
+    sf = np.ravel(c.sf)
+    assert np.nanmin(sf) == pytest.approx(min(v for _, v in dips), abs=1e-7)
+    for x, v in dips:       # both are reported, where they are
+        i = int(np.argmin(np.abs(c.ref.md - reference.md[leg] - x)))
+        assert c.ref.md[i] - reference.md[leg] == pytest.approx(x, abs=0.01)
+        assert sf[i] == pytest.approx(v, abs=1e-7)
 
 
 def test_closest_points_of_two_segments():
-    """Against a dense scan of both segments, parallel ones included."""
+    """The squared distance is convex in the two fractions, so a point of the
+    unit square is its minimum if and only if no slope there leads down into
+    the square. Parallel segments and one of no length are included."""
     rng = np.random.default_rng(4)
     a0, a1, b0, b1 = rng.normal(size=(4, 60, 3))
     b1[:10] = b0[:10] + 0.7 * (a1[:10] - a0[:10])    # parallel
     b1[10:15] = b0[10:15]                            # no length
     s, t = _closest_on_chords(a0, a1, b0, b1)
     assert np.all((s >= 0) & (s <= 1) & (t >= 0) & (t <= 1))
-    f = np.linspace(0.0, 1.0, 201)  # grid-lint: ok brute-force oracle
-    for j in range(60):
-        got = np.linalg.norm(a0[j] + s[j] * (a1[j] - a0[j])
-                             - b0[j] - t[j] * (b1[j] - b0[j]))
-        pa = a0[j] + f[:, None] * (a1[j] - a0[j])
-        pb = b0[j] + f[:, None] * (b1[j] - b0[j])
-        scan = np.linalg.norm(pa[:, None] - pb[None], axis=2).min()
-        assert got <= scan + 1e-12
-        assert got >= scan - 0.02
+    gap = a0 + s[:, None] * (a1 - a0) - b0 - t[:, None] * (b1 - b0)
+    for f, slope in ((s, np.einsum("ji,ji->j", gap, a1 - a0)),
+                     (t, -np.einsum("ji,ji->j", gap, b1 - b0))):
+        assert np.all(slope[f < 1] >= -1e-12)        # not down by going on
+        assert np.all(slope[f > 0] <= 1e-12)         # nor by going back

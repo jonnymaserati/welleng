@@ -20,6 +20,14 @@ welleng.errors.extract\_owsg\_codes\_generic module
    :undoc-members:
    :show-inheritance:
 
+welleng.errors.propagation module
+---------------------------------
+
+.. automodule:: welleng.errors.propagation
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 welleng.errors.tool\_errors module
 ----------------------------------
 

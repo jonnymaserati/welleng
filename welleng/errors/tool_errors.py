@@ -609,7 +609,6 @@ class ToolError:
         # sum them here exactly as for NEV. This is the natural space for
         # combining two surveys of the same well (fuse the angles, then
         # propagate), and the pre-propagation intermediate of C_nev = V C_dia V^T.
-        # See projects/specs/2026-08-26_dia_space_survey_fusion.md.
         self.cov_DIAs = np.zeros(shape)
         self.cov_DIAs_random = np.zeros(shape)
         self.cov_DIAs_systematic = np.zeros(shape)

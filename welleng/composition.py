@@ -41,9 +41,10 @@ covariance carry:
 
 The result is one unified :class:`~welleng.survey.Survey` whose total covariance
 *and* per-component (``cov_nev_global`` / ``cov_nev_systematic`` /
-``cov_nev_random``) breakdown are correctly composed. It carries no per-source
-signed vectors, so :func:`welleng.conditioning.source_vectors` refuses it and two
-composed wellbores combine only as independent.
+``cov_nev_random`` / ``cov_nev_well``) breakdown are correctly
+composed. It carries no per-source signed vectors, so
+:func:`welleng.conditioning.source_vectors` refuses it and two composed
+wellbores combine only as independent.
 """
 
 from __future__ import annotations
@@ -231,7 +232,8 @@ class SurveyComposition:
 
         The result carries the composed total covariance (``cov_nev`` /
         ``cov_hla``) and its per-component breakdown (``cov_nev_global`` /
-        ``cov_nev_systematic`` / ``cov_nev_random``). It is cached.
+        ``cov_nev_systematic`` / ``cov_nev_random`` / ``cov_nev_well``). It
+        is cached.
         """
         if self._survey is None:
             self._survey = self._compose()

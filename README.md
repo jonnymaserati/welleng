@@ -138,6 +138,9 @@ cov = survey.err.errors.cov_NEVs       # NEV covariance per station
 > as it took the radii off along the line between the centres: by up to 2.7 % on the ISCWSA
 > standard wells with 36 in and 24 in holes. On one pair made to show it, with the same holes,
 > it gave 1.155 where the factor is 0.998.
+>
+> For a sidetrack against its parent `min_sf` is 0, as they share a hole at the kick-off. Read
+> `min_sf_apart` for how close they pass after that.
 
 > **If you use `SurveyComposition`, or a clearance with `kop_depth`, update to 0.31.3.**
 > Earlier versions left out an error model's Well by Well terms (declination, for one), so

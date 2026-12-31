@@ -1176,8 +1176,7 @@ class ErrorModel():
             are non-physical for angle fusion -- notably the local-curvature
             terms ``XCLA`` / ``XCLH``, which represent between-station curvature
             representation uncertainty (they inflate raw sigma_inc to several
-            degrees), not the tool's angular measurement at the station. See
-            ``projects/specs/2026-08-26_dia_space_survey_fusion.md``.
+            degrees), not the tool's angular measurement at the station.
 
         Returns
         -------
@@ -1262,10 +1261,10 @@ class ErrorModel():
         Note
         ----
         The N/E columns are azimuth-dependent even at ``inc == 0`` (½·Δmd·cos(inc)
-        ·{cos,sin}(azi)). ``Survey`` canonicalises azimuth to 0 at vertical
-        stations (see ``Survey._make_angles``); a consumer feeding this model
-        WITHOUT that preprocessing must apply ``azi = where(inc == 0, 0, azi)``
-        first, or the covariance diverges at vertical stations.
+        ·{cos,sin}(azi)). The azimuth used is ``Survey.azi_true_rad``. At a
+        vertical station that is the azimuth stated there for a survey on
+        true or magnetic north, and grid azimuth 0 turned to true north for a
+        survey on grid north (see ``Survey._make_angles``).
         """
         md1, inc1, azi1 = np.array(survey[:-1]).T
         md2, inc2, azi2 = np.array(survey[1:]).T
