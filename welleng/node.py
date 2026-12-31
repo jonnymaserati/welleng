@@ -121,6 +121,8 @@ class Node:
         nev: bool,
         degrees: bool,
     ) -> None:
+        # a vertical vector alone states no azimuth, though 0 is reported
+        self._azi_stated = azi is not None
         if all(v is None for v in [inc, azi, vec]):
             self.vec_xyz = None
             self.vec_nev = None

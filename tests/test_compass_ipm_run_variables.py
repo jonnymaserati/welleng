@@ -167,3 +167,17 @@ def test_wells_share_a_source_named_in_other_capitals():
 def test_two_names_in_one_model_that_differ_by_capitals_stay_apart():
     assert source_keys(["DECG", "Dref", "DREF"]) == {
         "DECG": "decg", "Dref": "Dref", "DREF": "DREF"}
+
+
+@pytest.mark.parametrize("azi", [0.0, 20.0, 90.0, 215.0, 300.0])
+def test_a_lateral_error_in_vertical_hole_is_across_the_stated_azimuth(azi):
+    """An angle of 0.01 rad, over 75 m of the 100 m (the station the survey
+    starts from is exact, and owns half of the first leg), moves the end by
+    0.75 m: at right angles to the azimuth for ``l``, along it for ``i``."""
+    a = azi * RAD
+    for vector, way in (("l", [-np.sin(a), np.cos(a), 0.0]),
+                        ("i", [np.cos(a), np.sin(a), 0.0])):
+        s = _survey(_model(("t", vector, "s", "-", 1.0, "0.01")),
+                    [0.0, 50.0, 100.0], [0.0] * 3, [azi] * 3)
+        np.testing.assert_allclose(
+            s.cov_nev[-1], 0.75 ** 2 * np.outer(way, way), atol=1e-9, err_msg=vector)

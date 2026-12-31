@@ -1099,7 +1099,12 @@ class Survey(MinCurve):
         inc: (,n) list or array of floats
             List or array of well bore survey inclinations
         azi: (,n) list or array of floats
-            List or array of well bore survey azimuths
+            List or array of well bore survey azimuths. State the azimuth of
+            a vertical station too, that of the build below it if none was
+            measured: the uncertainty of some error models depends on it. With
+            ``BLIND``, in a well vertical to 1,500 m that builds to 60 degrees
+            at 3,000 m, a filler 0 above a build to 90 degrees gives a largest
+            sigma 21 % too small, and the opposite azimuth 52 %.
         n: (,n) list or array of floats (default: None)
             List or array of well bore northings
         e: (,n) list or array of floats (default: None)
@@ -2015,7 +2020,8 @@ class Survey(MinCurve):
             delta_md=delta_md,
             dls=dls,
             toolface=toolface,
-            md=self.md[-1]
+            md=self.md[-1],
+            azi=self.azi_grid_rad[-1]
         )
 
         return node
@@ -4403,7 +4409,7 @@ def interpolate_survey_tvd(
 
 def project_ahead(
     pos: np.ndarray, vec: np.ndarray, delta_md: float, dls: float,
-    toolface: float, md: float = 0.0
+    toolface: float, md: float = 0.0, azi: Optional[float] = None
 ) -> Node:
     """
     Apply a simple arc or hold from a current position and vector.
@@ -4430,6 +4436,9 @@ def project_ahead(
         degrees -- drops the well instead (inc 28.8, azi 50.6).
     md: float (optional)
         The current md if applicable, in meters.
+    azi: float (optional)
+        The azimuth stated for the current position, in RADIANS on grid north.
+        A projection that ends vertical keeps it, as its vector holds none.
 
     Returns
     -------
@@ -4452,12 +4461,9 @@ def project_ahead(
             np.cos(dogleg)
         ])
 
-        inc, azi = get_angles(vec, nev=True).reshape(2)
-
         angles = [
             toolface,
-            inc,
-            azi
+            *get_angles(vec, nev=True).reshape(2)
         ]
 
         r = R.from_euler('zyz', angles, degrees=False)
@@ -4473,6 +4479,7 @@ def project_ahead(
     node = Node(
         pos=pos_new,
         vec=vec_new,
+        azi=azi, degrees=False,
         md=md + delta_md,
     )
 
@@ -4520,7 +4527,8 @@ def project_to_target(
 
     connectors = []
     node_start = Node(
-            pos=survey.pos_nev[-1], vec=survey.vec_nev[-1], md=survey.md[-1]
+            pos=survey.pos_nev[-1], vec=survey.vec_nev[-1],
+            azi=survey.azi_grid_rad[-1], degrees=False, md=survey.md[-1]
         )
     if dls is None:
         dls = survey.dls[-1]
@@ -4539,7 +4547,8 @@ def project_to_target(
             delta_md,
             dls,
             toolface,
-            survey.md[-1]
+            survey.md[-1],
+            survey.azi_grid_rad[-1]
         )
         node_bit.pos_nev, node_bit.pos_xyz = None, None
         connectors.append(

@@ -20,7 +20,7 @@ from .node import Node, get_node_params
 from .sawaryn_analytical import max_radius, solve_clc
 from .utils import (
     dls_from_radius, get_angles,
-    arc_step, get_dogleg, get_nev, get_rf, get_vec, radius_from_dls, get_arc
+    VERTICAL_TOL, arc_step, get_dogleg, get_nev, get_rf, get_vec, radius_from_dls, get_arc
 )
 
 
@@ -288,6 +288,7 @@ class Connector:
         AssertionError
             If input parameter combinations are invalid.
         """
+        azi_start, azi_end = _stated_azi(node1), _stated_azi(node2)
         if node1 is not None:
             pos1, vec1, md1 = get_node_params(  # type: ignore[assignment]  # node1 Node fields are Optional but populated here
                 node1
@@ -432,6 +433,14 @@ class Connector:
             self.inc_target = inc2
             self.azi_target = azi2
 
+        # the azimuths stated for the two ends, which their vectors do not hold
+        # where they are vertical
+        if azi_start is None:
+            azi_start = float(self.azi1)
+        if azi_end is None and azi2 is not None:
+            azi_end = float(np.radians(azi2) if degrees else azi2)
+        self._azi_start, self._azi_end = azi_start, azi_end
+
         self.unit = unit
         if self.unit == 'meters':
             self.denom = 30
@@ -498,16 +507,26 @@ class Connector:
         self._get_nodes()
 
     def _get_nodes(self) -> None:
+        if self._azi_end is None:
+            # none stated: a vertical end continues the azimuth above it, that
+            # of the hold it drops from, or else of the start
+            hold = self.vec2 if self.method == 'curve_hold_curve' else None
+            self._azi_end = self._azi_start if (
+                hold is None or np.hypot(hold[0], hold[1]) < VERTICAL_TOL
+            ) else float(get_angles(hold, nev=True)[0, 1])
         self.node_start = Node(
             pos=self.pos1.reshape(3),
             vec=self.vec1.reshape(3),
+            azi=self._azi_start, degrees=False,
             md=self.md1
         )
         self.node_end = Node(
             pos=self.pos_target.reshape(3),
             vec=self.vec_target.reshape(3),
+            azi=self._azi_end, degrees=False,
             md=self.md_target
         )
+        self.azi_target = self.node_end.azi_rad
 
     def _min_dist_to_target(self) -> None:
         (
@@ -1528,7 +1547,9 @@ def interpolate_well(
     Returns
     -------
     list
-        A list of interpolated survey data dictionaries.
+        A list of interpolated survey data dictionaries. A vertical point has
+        the azimuth stated for the start of its section, or for the end where
+        it is the end.
     """
     method = {
         'hold': get_interpolate_hold,
@@ -1542,9 +1563,22 @@ def interpolate_well(
     if type(sections) is not list:
         sections = [sections]
     for s in sections:
-        data.extend(method[s.method](s, step))
+        pieces = method[s.method](s, step)
+        for d in pieces:
+            vertical = np.hypot(d['vec'][:, 0], d['vec'][:, 1]) < VERTICAL_TOL
+            at_end = np.isclose(d['md'], s.md_target, rtol=0.0, atol=1e-6)
+            d['azi'] = np.where(vertical, np.where(
+                at_end, s.node_end.azi_rad, s.node_start.azi_rad), d['azi'])
+        data.extend(pieces)
 
     return data
+
+
+def _stated_azi(node: Optional[Node]) -> Optional[float]:
+    """The azimuth of a node, in radians, or None where it has none stated."""
+    if node is None or not getattr(node, "_azi_stated", False):
+        return None
+    return node.azi_rad
 
 
 def interpolate_curve(
@@ -1609,7 +1643,7 @@ def interpolate_curve(
         md = np.array([0])
     else:
         start_md = step - (md1 % step)
-        md = np.arange(start_md, end_md, step)
+        md = np.arange(start_md, end_md, step)  # grid-lint: ok survey stations
         md = np.concatenate(([0.], md))
     if endpoint:
         md = np.concatenate((md, [end_md]))
@@ -1694,7 +1728,7 @@ def interpolate_hold(
         md = np.array([0])
     else:
         start_md = step - (md1 % step)
-        md = np.arange(start_md, end_md, step)
+        md = np.arange(start_md, end_md, step)  # grid-lint: ok survey stations
         md = np.concatenate(([0.], md))
     if endpoint:
         md = np.concatenate((md, [end_md]))
@@ -2090,12 +2124,14 @@ def drop_off(
         else delta_md - arc_length
     )
     node2 = Node(
-        pos=pos2, vec=vec2, md=node.md + arc_length
+        pos=pos2, vec=vec2, azi=_stated_azi(node), degrees=False,
+        md=node.md + arc_length
     )
     if tangent_length > tol:
         pos3 = pos2 + tangent_length * vec2
         node3 = Node(
-            pos=pos3, vec=vec2, md=node2.md + tangent_length  # type: ignore[operator]  # Node.md is Optional but set on node2 above
+            pos=pos3, vec=vec2, azi=_stated_azi(node), degrees=False,
+            md=node2.md + tangent_length  # type: ignore[operator]  # Node.md is Optional but set on node2 above
         )
         return [node2, node3]
     else:
@@ -2169,8 +2205,7 @@ def extend_to_tvd(
         )
         pos2 = _extend_tvd(result.x, *args, return_data=True)  # type: ignore[misc]  # star-args expansion into scipy.optimize callback
         connections.append(Connector(
-            pos1=node.pos_nev, vec1=node.vec_nev,  # type: ignore[arg-type]  # node.pos_nev Optional on Node but set here
-            md1=0 if node.md is None else node.md,
+            node1=node,
             pos2=pos2,
             dls_design=dls, force_min_curve=True
         ))

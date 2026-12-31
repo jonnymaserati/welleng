@@ -21,11 +21,12 @@ import yaml
 
 import welleng
 from welleng.composition import SurveyComposition, SurveySection
+from welleng.connector import Connector, extend_to_tvd
 from welleng.error import ERROR_MODELS
 from welleng.errors.propagation import propagation_mode
 from welleng.node import Node
 from welleng.survey import (
-    Survey, SurveyHeader, get_node, interpolate_md, interpolate_mds,
+    Survey, SurveyHeader, from_connections, get_node, interpolate_md, interpolate_mds,
     interpolate_survey, interpolate_survey_tvd, slice_survey,
 )
 
@@ -101,6 +102,72 @@ def test_every_derived_survey_and_node_keeps_it(path, ref):
     np.testing.assert_allclose(s.interpolate(MD, angles=True)[2], want)
     np.testing.assert_allclose(s.inc_azi_at(MD)[1], want)
     np.testing.assert_allclose(get_node(s, 1).azi_rad, want)
+
+
+def test_projections_from_vertical_keep_it():
+    s = _well(path="vertical", ref="true")
+    want = np.radians(60.0 - CONVERGENCE)
+    held = s.project_to_bit(30.0, dls=0.0)
+    np.testing.assert_allclose(held.azi_rad, want)
+    # one that builds has the azimuth it builds to; toolface is from north
+    built = s.project_to_bit(30.0, dls=3.0, toolface=np.radians(20.0))
+    np.testing.assert_allclose(built.azi_deg, 20.0)
+    for delta_md in (None, 20.0):
+        target = Node(pos=s.pos_nev[-1] + [0.0, 300.0, 900.0])
+        path = s.project_to_target(target, delta_md=delta_md, dls=0.0, step=10.0)
+        vertical = path.inc_rad < 1e-9
+        assert vertical[0]
+        assert vertical.sum() == (1 if delta_md is None else 3)
+        np.testing.assert_allclose(path.azi_grid_rad[vertical], want)
+        np.testing.assert_allclose(path.azi_grid_deg[~vertical], 90.0)
+
+
+def test_a_projected_station_has_the_uncertainty_of_the_surveyed_one():
+    s = _well("BLIND", path="vertical", ref="grid")
+    held = s.project_to_bit(30.0, dls=0.0)
+    one, two = (
+        Survey(md=np.r_[MD, held.md], inc=np.r_[PATHS["vertical"], held.inc_deg],
+               azi=np.r_[s.azi_grid_deg, azi], header=s.header,
+               error_model="BLIND").cov_nev[-1]
+        for azi in (held.azi_deg, 60.0 - CONVERGENCE))
+    np.testing.assert_allclose(one, two, rtol=1e-12)
+
+
+def test_connections_keep_the_azimuth_stated_for_a_vertical_end():
+    """Drawn with the points of a section between its two ends."""
+    top = Node(pos=[0.0, 0.0, 0.0], md=0.0, inc=0.0, azi=70.0)
+    down = Connector(node1=top, node2=Node(pos=[0.0, 0.0, 100.0]))
+    assert down.node_end.azi_deg == pytest.approx(70.0)
+    s = from_connections([down], step=30.0)
+    np.testing.assert_allclose(s.azi_grid_deg, 70.0)
+    # an end with its own
+    turned = Connector(node1=top, node2=Node(inc=0.0, azi=200.0, md=100.0))
+    s = from_connections([turned], step=30.0)
+    np.testing.assert_allclose(s.azi_grid_deg, [70.0, 70.0, 70.0, 70.0, 200.0])
+    # none stated: 0, as before
+    bare = Connector(pos1=[0.0, 0.0, 0.0], vec1=[0.0, 0.0, 1.0], md2=100.0)
+    assert bare.node_end.azi_deg == 0.0
+    # angles in degrees and in radians
+    for degrees, turn in ((True, 1.0), (False, np.pi / 180.0)):
+        c = Connector(pos1=[0.0, 0.0, 0.0], inc1=0.0, azi1=40.0 * turn,
+                      inc2=0.0, azi2=50.0 * turn, md2=90.0, degrees=degrees)
+        assert c.node_start.azi_deg == pytest.approx(40.0)
+        assert c.node_end.azi_deg == pytest.approx(50.0)
+
+
+def test_a_drop_to_vertical_without_an_azimuth_continues_the_one_above():
+    node = Node(pos=[0.0, 0.0, 3000.0], md=4000.0, inc=30.0, azi=135.0)
+    dropped = extend_to_tvd(target_tvd=3800.0, node=node, target_inc=0.0, dls=3.0)
+    s = from_connections(dropped, step=30.0)
+    np.testing.assert_allclose(s.azi_grid_deg, 135.0, atol=1e-3)
+    # by way of a hold on another azimuth
+    c = Connector(node1=Node(pos=[0.0, 0.0, 0.0], md=0.0, inc=0.0, azi=10.0),
+                  node2=Node(pos=[0.0, 800.0, 2500.0], vec=[0.0, 0.0, 1.0]))
+    assert c.method == "curve_hold_curve"
+    assert c.node_end.azi_deg == pytest.approx(90.0)
+    s = from_connections([c], step=30.0)
+    assert s.azi_grid_deg[0] == pytest.approx(10.0)
+    np.testing.assert_allclose(s.azi_grid_deg[1:], 90.0, atol=1e-6)
 
 
 def test_a_vertical_point_takes_its_own_station_or_the_one_above():
