@@ -41,6 +41,8 @@ _EXCEL_FUNCS = {
     "Log": "log",
     "Max": "maximum",    # numpy.maximum is element-wise max (vectorised)
     "Min": "minimum",
+    "max": "maximum",    # the COMPASS files' spelling
+    "min": "minimum",
 }
 
 

@@ -949,13 +949,16 @@ class WellNetwork:
     def _abs_vecs(self, wb: "Wellbore", md, error_model: str, propagation: str):
         """Signed position-error vectors of one propagation's sources at ``md``.
 
-        Returns the error-source codes of that propagation and their (k, 3)
+        Returns the error sources of that propagation, as keys that do not
+        depend on capitals (:func:`~welleng.errors.propagation.source_keys`),
+        and their (k, 3)
         NEV vectors at one standard deviation, in metres, at the nearest station
         to ``md`` (TD when ``None``); a source's covariance is ``v vᵀ``. The
         survey's own error model is used where it has one, else ``error_model``.
         """
         import numpy as np
         from .error import ErrorModel
+        from .errors.propagation import source_keys
         s = wb.survey
         if s is None:
             raise ValueError(f"wellbore {wb.id!r} has no survey")
@@ -963,7 +966,8 @@ class WellNetwork:
         if err is None:
             err = ErrorModel(s, error_model=error_model)
         idx = -1 if md is None else int(np.argmin(np.abs(np.asarray(s.md) - md)))
-        items = [(k, np.asarray(e.sigma_e_NEV, dtype=float)[idx])
+        key = source_keys(err.errors.errors)
+        items = [(key[k], np.asarray(e.sigma_e_NEV, dtype=float)[idx])
                  for k, e in err.errors.errors.items() if e.propagation == propagation]
         return [k for k, _ in items], np.array([v for _, v in items]).reshape(-1, 3)
 

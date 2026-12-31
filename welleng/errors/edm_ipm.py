@@ -33,7 +33,10 @@ COMPASS IPM conventions (COMPASS 5000 manual, ch. 3 "Survey Tool Editor"):
   other formulas reference by name (e.g. ``latsf``, ``tvdsf``).
 - Formulas are Excel-style text over lower-case variables: ``inc``, ``azm``
   (magnetic azimuth), ``azt`` (true), ``azi`` (grid), ``tmd`` (measured
-  depth), ``dmd`` (course length to the previous station), ``tvd``,
+  depth), ``dmd`` (depth below the tie-on of the survey run: the survey's
+  first station), ``smd`` (course length from the station above, in feet),
+  ``din``, ``daz`` (change of inclination and azimuth from the station above,
+  in radians), ``dtr`` (degrees to radians), ``tvd``,
   ``gtot`` (total gravity), ``mtot`` (total B-field, nT), ``dip``, ``lat``
   (latitude), ``erot`` (horizontal earth rate, Omega*cos(lat)), ``mtf``
   (metres-to-feet — identity here, welleng evaluates in SI).

@@ -791,7 +791,23 @@ class ToolError:
             "tmd": md - float(
                 getattr(survey.header, "_tmd_datum", 0.0) or 0.0
             ),
-            "dmd": md - _prev(md),
+            # Depth below the run's tie-on: the survey's first station, or
+            # what a composition states for each run. The sideways sigma
+            # COMPASS stored for a gyro run (Volve, abs(dmd-dinit)) is met
+            # within 0.15 %; with the course from the station above it was
+            # 0.8 % low.
+            "dmd": np.maximum(md - np.asarray(
+                getattr(survey.header, "_tie_md", md[0]), dtype=float), 0.0),
+            # The station's course, in FEET (Codling, XCL Technical Supplement,
+            # p. 3: "tort*smd" with tort 0.00018 rad/ft), and the changes from
+            # the station above, the azimuth's the short way round and 0 where
+            # either station is vertical.
+            "smd": (md - _prev(md)) / 0.3048,
+            "din": inc - _prev(inc),
+            "daz": np.where(
+                (inc == 0.0) | (_prev(inc) == 0.0), 0.0,
+                (azt - _prev(azt) + np.pi) % (2.0 * np.pi) - np.pi),
+            "dtr": np.pi / 180.0,
             "tvd": bindings["TVD"],
             "gtot": bindings["Gfield"], "mtot": bindings["BField"],
             "dip": bindings["Dip"], "lat": bindings["Latitude"],
