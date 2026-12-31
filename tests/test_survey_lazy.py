@@ -41,16 +41,9 @@ def test_first_access_computes_whole_toolface_group():
         assert attr in s.__dict__        # whole group populated in one shot
 
 
-def test_vertical_section_is_eager_and_canonicalises_azi():
-    """vertical_section stays EAGER because it canonicalises the azimuth at
-    vertical stations (azi is undefined when inc==0), which interpolation relies
-    on. Deferring it would leave the raw azimuth and diverge interpolate paths."""
+def test_vertical_section_is_eager():
     s = _survey()
-    assert "vertical_section" in s.__dict__ and "hypot" in s.__dict__   # eager
-    # a vertical-start survey: azi at the inc==0 stations is canonicalised to 0
-    v = Survey(md=[0.0, 500.0, 1000.0, 2000.0], inc=[0.0, 0.0, 30.0, 90.0],
-               azi=[45.0, 45.0, 45.0, 90.0], radius=10)
-    assert np.allclose(v.azi_grid_rad[:2], 0.0)      # not the raw 45 deg
+    assert "vertical_section" in s.__dict__ and "hypot" in s.__dict__
 
 
 def test_lazy_values_equal_eager():

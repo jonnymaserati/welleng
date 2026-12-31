@@ -198,7 +198,6 @@ class ErrorModel():
             self._first_station_allowance = self._resolve_first_station_allowance()
             self.survey_drdp = self.survey_rad
             self.drdp = self._drdp(self.survey_drdp)
-            self.drdp_sing = self._drdp_sing(self.survey_drdp)
             self._set_position_frame()
             self._validate_mag_reference(error_model)
             self.errors = ToolError(error=self, model=error_model)
@@ -231,7 +230,6 @@ class ErrorModel():
 
         self.survey_drdp = self.survey_rad
         self.drdp = self._drdp(self.survey_drdp)
-        self.drdp_sing = self._drdp_sing(self.survey_drdp)
         self._set_position_frame()
 
         # if self.error_model.split("_")[0] == "iscwsa":
@@ -310,9 +308,8 @@ class ErrorModel():
         The one decision for the slot allowance (ISCWSA §4.7.1.1): the header's
         ``first_station_allowance`` where it is set, else the model's own rule,
         a surface root under a Rev 5+ ISCWSA model. Read by ``_drdp``,
-        ``_drdp_min_curve`` and the partial-leg interior covariance; the
-        vertical-hole terms read the header through
-        ``tool_errors._singular_first_station``.
+        ``_drdp_min_curve``, the partial-leg interior covariance and the
+        vertical-hole weights (``tool_errors._with_vertical_weights``).
         """
         override = getattr(self.survey.header, 'first_station_allowance', None)
         if override == "uncorrelated":
@@ -359,12 +356,14 @@ class ErrorModel():
           ``dinit``/``deltad`` intermediates, evaluated at the actual tie depth),
           so the ISCWSA doubling must NOT be stacked on top -- excluded.
 
-        Keyed on model metadata (``framework`` + integer ``revision_number``),
-        not a name-string suffix: an imported COMPASS tool is named by its vendor
-        descriptor ("Magnetic, std, mag-corr"), which no ``rev`` match would
-        catch. Note it never fires unless the survey is surface-rooted
-        (``md[0] == 0``) anyway -- a tied-on survey (e.g. Volve, md[0] != 0)
-        gets no doubling regardless.
+        Keyed on model metadata: the revision its ``framework`` names ("ISCWSA
+        Rev5"), or the integer ``revision_number`` where it names none -- that
+        number is the tool code's own revision (BLIND is Revision 1 of a Rev 5
+        model). It is not a name-string suffix: an imported COMPASS tool is
+        named by its vendor descriptor ("Magnetic, std, mag-corr"), which no
+        ``rev`` match would catch. Note it never fires unless the survey is
+        surface-rooted (``md[0] == 0``) anyway -- a tied-on survey (e.g. Volve,
+        md[0] != 0) gets no doubling regardless.
 
         This is the model's own rule only. ``SurveyHeader.first_station_allowance``
         overrides it where set; :meth:`_resolve_first_station_allowance` is the
@@ -373,7 +372,8 @@ class ErrorModel():
         if isinstance(error_model, dict):
             meta = error_model.get('metadata', {})
             fw = str(meta.get('framework', '')).lower()
-            rev = meta.get('revision_number')
+            named = re.search(r'rev\D{0,2}(\d+)', fw)
+            rev = int(named.group(1)) if named else meta.get('revision_number')
             return fw.startswith('iscwsa') and (rev is None or rev >= 5)
         # registry string model: pre-Rev5 ISCWSA models predate the surface tie-on
         tok = str(error_model).lower().split()[-1]
@@ -905,14 +905,9 @@ class ErrorModel():
 
         # interior attitude from the arc kernel (grid azimuth), turned to this
         # model's true azimuth by the header's grid convergence -- a rotation
-        # about vertical, which the arc commutes with. Not the true-grid
-        # difference at station i: at a vertical station the grid azimuth is
-        # stored as 0 while the true one keeps its input value. Where the
-        # interior is itself vertical its azimuth is undefined, and the
-        # model's own station azimuth is used, as at the stations.
+        # about vertical, which the arc commutes with.
         inc_q, azi_q = self.survey._leg_inc_azi(i, md - smd[i])
-        azi_q = (sazi[i] if inc_q == 0.0
-                 else azi_q + self.survey.header.convergence)
+        azi_q = azi_q + self.survey.header.convergence
 
         Lq = md - smd[i]
         # partial-leg weights [i -> q]: drk (own, far station = q) and drkplus1
@@ -1262,9 +1257,7 @@ class ErrorModel():
         ----
         The N/E columns are azimuth-dependent even at ``inc == 0`` (½·Δmd·cos(inc)
         ·{cos,sin}(azi)). The azimuth used is ``Survey.azi_true_rad``. At a
-        vertical station that is the azimuth stated there for a survey on
-        true or magnetic north, and grid azimuth 0 turned to true north for a
-        survey on grid north (see ``Survey._make_angles``).
+        vertical station that is the azimuth stated there.
         """
         md1, inc1, azi1 = np.array(survey[:-1]).T
         md2, inc2, azi2 = np.array(survey[1:]).T
@@ -1652,24 +1645,6 @@ class ErrorModel():
         result[:-1, 16] = half_dmd * si[:-1] * ca[:-1]
 
         return result
-
-    def _drdp_sing(self, survey):
-        '''
-        survey1 is previous survey station (with inc and azi in radians)
-        survey2 is current survey station
-        survey3 is next survey station (with inc and azi in radians)
-        '''
-        md1, inc1, azi1 = np.array(survey[:-2]).T
-        md2, inc2, azi2 = np.array(survey[1:-1]).T
-        md3, inc3, azi3 = np.array(survey[2:]).T
-        double_delta_md = md3 - md1
-        delta_md = md2 - md1
-
-        return dict(
-            double_delta_md=double_delta_md,
-            delta_md=delta_md,
-            azi2=azi2
-        )
 
 
 def get_errors(error):

@@ -305,6 +305,11 @@ def test_f12_plan_reproduces_compass_covariance(ipm):
     v_ok = (sig_we[:, 2] >= 0.90 * sig_cp[:, 2] - 0.02) \
         & (sig_we[:, 2] <= 1.01 * sig_cp[:, 2] + 0.02)
     assert np.all(v_ok), "sigma_V outside the documented -8%..+1% band"
+    # seven vertical stations, stated at 359 and 44 deg: COMPASS keeps those
+    # azimuths. With 0 there the first 30 stations are up to 0.36 % off.
+    assert (inc[:7] == 0.0).all() and (azi[:7] != 0.0).all()
+    ratio = sig_we[1:31, :2] / sig_cp[1:31, :2]
+    assert np.abs(ratio - 1.0).max() < 1e-3
 
 
 def test_f14_actual_composed_multi_tool_vs_compass(ipm):

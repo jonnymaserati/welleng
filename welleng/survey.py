@@ -27,6 +27,7 @@ from scipy.spatial.transform import Rotation as R
 from .version import __version__
 from .utils import (
     MinCurve,
+    VERTICAL_TOL,
     get_nev,
     get_vec,
     get_angles,
@@ -576,23 +577,24 @@ class SurveyHeader:
             the first leg. ``True``: the slot allowance (ISCWSA Error Model
             Definition §4.7.1.1) -- the first leg takes the whole of that error
             rather than half, coherently with the later stations of the same
-            survey run. In vertical hole the singular weights of XYM3 and XYM4 give
-            station 1 the whole first leg; elsewhere the first station's
-            inclination and azimuth weights are doubled (§4.7.1.1 eq. 32).
+            survey run. In vertical hole the vertical-hole weights give station
+            1 the whole first leg (eq. 33 and 34); elsewhere the first station's
+            inclination and azimuth weights are doubled (eq. 32).
 
             ``None`` applies each model's own rule: Rev 5 and later at a surface
             root, not Rev 4. This reproduces ISCWSA's own example calculators;
             for Rev 4 it matches the ISCWSA MWD Rev 4 example spreadsheet at
             every station of the wells of the ISCWSA standard set of well paths
             for evaluating clearance scenarios (r4, May 2017), to 1e-13 m on
-            eight of its twelve wells. ``True`` applies the allowance at the
+            eleven of its twelve wells. ``True`` applies the allowance at the
             first station of any survey, including a tie-on; ``False`` never.
 
             The covariances listed in that clearance set were generated with
             the allowance applied to Rev 4 and the surface position exact:
-            ``first_station_allowance=True`` with ``tie_on=True``, and each
+            ``first_station_allowance=True`` with ``tie_on=True``, each
             well's grid convergence at its own slot (ED50 / UTM zone 31N, as
-            the set states it), reproduces them within 0.15 mm on eleven of its
+            the set states it), and azimuth 0 at the vertical stations in place
+            of the azimuth the set states there, reproduces them within 0.15 mm on eleven of its
             twelve wells, and its separation factors within 0.002 wherever they
             are below 10.
 
@@ -911,7 +913,8 @@ class Survey(MinCurve):
     inc_rad : ndarray of shape (n,)
         Inclination angles in radians.
     azi_grid_deg : ndarray of shape (n,)
-        Grid azimuth angles in degrees.
+        Grid azimuth angles in degrees. A vertical station keeps the azimuth
+        stated for it, which its position uncertainty depends on.
     azi_grid_rad : ndarray of shape (n,)
         Grid azimuth angles in radians.
     azi_true_deg : ndarray of shape (n,)
@@ -951,7 +954,8 @@ class Survey(MinCurve):
     rf : ndarray of shape (n,)
         Ratio factors from minimum curvature calculation.
     toolface : ndarray of shape (n,)
-        Toolface angles in radians at each station.
+        Toolface angles in radians at each station; from grid north where the
+        station is vertical, as it has no high side.
     build_rate : ndarray of shape (n,)
         Build rate (inclination change rate) per unit length.
     turn_rate : ndarray of shape (n,)
@@ -1277,9 +1281,8 @@ class Survey(MinCurve):
             if kwargs.get('interpolated') is None
             else kwargs.get('interpolated')
         )
-        # Kept EAGER: it canonicalises the azimuth at vertical stations (azi is
-        # undefined when inc == 0), which interpolation relies on. It's cheap
-        # (~4%) and uses only n/e -- it does NOT touch the deferred toolface/rates.
+        # Kept eager: it is cheap (~4%) and uses only n/e -- it does NOT touch
+        # the deferred toolface/rates.
         self._get_vertical_section()
 
     # Lazily-derived toolface/build-turn rates: computed on first access, not
@@ -1576,22 +1579,10 @@ class Survey(MinCurve):
             self.inc_deg = np.degrees(inc)
             self.azi_grid_deg = np.degrees(azi)
 
-        # Canonicalise the GRID azimuth at vertical stations (inc == 0): azimuth is
-        # undefined there (no toolface has evolved yet), so default it to 0 -- a
-        # clear "vertical / not yet steered" sentinel -- rather than carrying the
-        # arbitrary input azimuth through. inc == 0 => no N/E displacement, so this
-        # never changes the survey GEOMETRY.
-        #
-        # The error model uses azi_true_rad, and its Jacobian depends on the
-        # azimuth even at inc == 0 (``drk_dInc`` N/E columns are
-        # ½·Δmd·cos(inc)·{cos,sin}(azi), error.py), so the azimuth held at a
-        # vertical station reaches the covariance. On a grid header the true
-        # azimuth is made from the 0 set here; on a true or magnetic header it
-        # keeps the azimuth stated for the station.
-        vertical = self.inc_rad == 0.0
-        if np.any(vertical):
-            self.azi_grid_rad = np.where(vertical, 0.0, self.azi_grid_rad)
-            self.azi_grid_deg = np.where(vertical, 0.0, self.azi_grid_deg)
+        # A vertical station keeps the azimuth stated for it, on every north.
+        # It does not affect the position, but the error model's derivatives
+        # contain it (``drk_dInc`` N/E are ½·Δmd·cos(inc)·{cos,sin}(azi)), as
+        # the ISCWSA clearance calculator's do.
 
     def get_error(
         self, error_model: str, return_error: bool = False
@@ -1681,6 +1672,10 @@ class Survey(MinCurve):
         """
         # split the survey
         s = SplitSurvey(self)
+        # a vertical station has no high side: its toolface is from grid north
+        azi1 = np.where(s.inc1 == 0.0, 0.0, s.azi1)
+        azi2 = np.where(s.inc2 == 0.0, 0.0, s.azi2)
+        delta_azi = azi2 - azi1
 
         if self.unit == 'meters':
             x = 30
@@ -1690,9 +1685,9 @@ class Survey(MinCurve):
         # this is lazy I know, but I'm using this mostly for flags
         with np.errstate(divide='ignore', invalid='ignore'):
             t1 = np.arctan2(
-                np.sin(s.inc2) * np.sin(s.delta_azi),
+                np.sin(s.inc2) * np.sin(delta_azi),
                 (
-                    np.sin(s.inc2) * np.cos(s.inc1) * np.cos(s.delta_azi)
+                    np.sin(s.inc2) * np.cos(s.inc1) * np.cos(delta_azi)
                     - np.sin(s.inc1) * np.cos(s.inc2)
                 )
             )
@@ -1702,10 +1697,10 @@ class Survey(MinCurve):
                 nan=np.nan
             )
             t2 = np.arctan2(
-                np.sin(s.inc1) * np.sin(s.delta_azi),
+                np.sin(s.inc1) * np.sin(delta_azi),
                 (
                     np.sin(s.inc2) * np.cos(s.inc1)
-                    - np.sin(s.inc1) * np.cos(s.inc2) * np.cos(s.delta_azi)
+                    - np.sin(s.inc1) * np.cos(s.inc2) * np.cos(delta_azi)
                 )
             )
             t2 = np.nan_to_num(
@@ -2449,6 +2444,10 @@ class Survey(MinCurve):
         euler = np.column_stack((self.toolface[:-1], inc_azi[:, 0], inc_azi[:, 1]))
         vec_new = R.from_euler('zyz', euler, degrees=False).apply(local_vec)
         inc_azi_new = np.degrees(get_angles(vec_new, nev=True))
+        # a mid-station in vertical hole keeps the azimuth stated above it
+        inc_azi_new[:, 1] = np.where(
+            np.hypot(vec_new[:, 0], vec_new[:, 1]) < VERTICAL_TOL,
+            self.azi_grid_deg[:-1], inc_azi_new[:, 1])
 
         _survey_new = np.column_stack((
             # mid-station MD = leg start + half the leg (arc length dogleg*radius
@@ -3050,6 +3049,8 @@ def get_node(
     node = Node(
         pos=[survey.n[idx], survey.e[idx], survey.tvd[idx]],
         vec=survey.vec_nev[idx].tolist(),
+        azi=survey.azi_grid_rad[idx],
+        degrees=False,
         md=survey.md[idx],
         unit=survey.unit,
         nev=True,
@@ -3228,6 +3229,8 @@ def _interpolate_node(survey: "Survey", x: float = 0, index: int = 0) -> Node:
     return Node(
         pos=_anchored_nev(survey, pos, index, x).tolist(),
         vec=np.asarray(vec_nev).reshape(-1)[:3].tolist(),
+        azi=azi,
+        degrees=False,
         md=float(md),
         unit=survey.header.depth_unit,
         nev=True,
@@ -3728,7 +3731,11 @@ def get_sections(
             if np.isnan(coeff):
                 coeff = 1
 
-            toolface *= coeff
+            if survey.inc_rad[lb] == 0.0:
+                # from vertical the toolface is a direction: its own sign
+                toolface = np.degrees(survey.toolface[lb])
+            else:
+                toolface *= coeff
 
             # looks like the toolface is in range -180 to 180 in the .wbp file
             # toolface = toolface - 360 if toolface > 180 else toolface
@@ -4213,6 +4220,28 @@ def interpolate_survey(
         survey_header=survey.header,
         error_model=None
     )
+
+    # the connectors carry directions, which hold no azimuth in vertical hole:
+    # there the survey's own stands
+    vertical = np.sin(survey_interpolated.inc_rad) < VERTICAL_TOL
+    if vertical.any():
+        _, _, azi = survey.interpolate(
+            np.clip(survey_interpolated.md, survey.md[0], survey.md[-1]),
+            angles=True)
+        survey_interpolated = Survey(
+            md=survey_interpolated.md,
+            inc=survey_interpolated.inc_rad,
+            azi=np.where(
+                vertical, _azi_from_grid(azi, survey.header),
+                _azi_on_reference(
+                    survey_interpolated, survey.header.azi_reference)),
+            start_nev=survey_interpolated.start_nev,
+            start_xyz=survey_interpolated.start_xyz,
+            radius=survey_interpolated.radius,
+            header=survey.header,
+            deg=False,
+            unit=survey_interpolated.unit,
+        )
 
     survey_interpolated.interpolated = [
         False if md in survey.md else True

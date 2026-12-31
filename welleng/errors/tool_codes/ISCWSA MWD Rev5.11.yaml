@@ -57,7 +57,7 @@ codes:
   DBH-U:
     function: DBH
     magnitude: 41.01523742186674
-    propagation: global
+    propagation: well
     unit: rad.nT
   DBHR:
     function: DBH
@@ -82,7 +82,7 @@ codes:
   DEC-U:
     function: AZ
     magnitude: 0.0027925268031909274
-    propagation: global
+    propagation: well
     unit: rad
   DECR:
     function: AZ

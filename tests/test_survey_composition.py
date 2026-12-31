@@ -26,8 +26,8 @@ def _header():
 
 
 def _geometry():
-    md = np.arange(0.0, 2001.0, 100.0)
-    inc = np.linspace(0.0, 90.0, len(md))
+    md = np.arange(0.0, 2001.0, 100.0)  # grid-lint: ok survey stations
+    inc = np.linspace(0.0, 90.0, len(md))  # grid-lint: ok survey stations
     azi = np.full(len(md), 45.0)
     return md, inc, azi
 
@@ -121,7 +121,8 @@ def test_tool_change_carries_covariance():
     # component buckets always sum to the total
     assert np.allclose(
         comp.cov_nev,
-        comp.cov_nev_global + comp.cov_nev_systematic + comp.cov_nev_random,
+        comp.cov_nev_global + comp.cov_nev_systematic + comp.cov_nev_random
+        + comp.cov_nev_well,
     )
 
 
@@ -374,7 +375,7 @@ def test_chained_global_component_is_telescoping_exact():
         }
 
     sh = we.survey.SurveyHeader(b_total=50000., dip=72., declination=-2.)
-    md = np.arange(0., 3001., 100.)
+    md = np.arange(0., 3001., 100.)  # grid-lint: ok survey stations
     inc = np.full_like(md, 60.)
     inc[0] = 0
     azi = np.full_like(md, 90.)

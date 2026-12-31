@@ -411,10 +411,11 @@ def ipm_to_error_model(tool: IPMTool, normalise: bool = False,
             name = f"{name}({tie})"
         axes = {"d": [], "i": [], "a": []}
         # vertical-hole singularity weights (ISCWSA Rev5.13 Sec 11.5): at a
-        # vertical station the inclination component acts along the (canonical
-        # azi=0 ->) NORTH axis and the lateral component along EAST — the
-        # standard XYM3/XYM4 treatment. Without this, the "east" disc mode of
-        # a near-vertical misalignment silently vanishes (dr/dAz -> 0).
+        # vertical station the inclination component acts along the stated
+        # azimuth and the lateral component at right angles to it, both turned
+        # to true north here: weights |cos I| cos A and -|cos I| sin A give
+        # (1, 0), the Definition's XYM3. Without this, the lateral mode of a
+        # near-vertical misalignment silently vanishes (dr/dAz -> 0).
         sing_n, sing_e = [], []
         for t in rows:
             formula = _mangle_formula(t.formula, hyphenated)
@@ -469,8 +470,12 @@ def ipm_to_error_model(tool: IPMTool, normalise: bool = False,
             "depth_formula": _sum(axes["d"]),
             "inclination_formula": _sum(axes["i"]),
             "azimuth_formula": _sum(axes["a"]),
-            "north_singularity": _sum(sing_n) if has_sing else None,
-            "east_singularity": _sum(sing_e) if has_sing else None,
+            "north_singularity": (
+                f"cos(azt) * ({_sum(sing_n)}) - sin(azt) * ({_sum(sing_e)})"
+                if has_sing else None),
+            "east_singularity": (
+                f"sin(azt) * ({_sum(sing_n)}) + cos(azt) * ({_sum(sing_e)})"
+                if has_sing else None),
             "vertical_singularity": "0" if has_sing else None,
         }
         if ref.max_inc > ref.min_inc:

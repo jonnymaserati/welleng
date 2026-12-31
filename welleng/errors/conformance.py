@@ -92,7 +92,7 @@ class _ShimError:
     """Stand-in that captures the e_DIA array each legacy weight function
     passes downstream to ``Error._generate_error``.
 
-    Every other attribute (``survey_rad``, ``drdp_sing``, ``_e_NEV``,
+    Every other attribute (``survey_rad``, ``drdp``, ``_e_NEV``,
     ``error_model``, ...) is read from a real ``ErrorModel`` on the same
     survey, so the weight functions that build a vertical-hole branch run as
     in production instead of raising here and reading as "no legacy weight

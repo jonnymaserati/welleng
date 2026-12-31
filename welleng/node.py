@@ -6,7 +6,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from .utils import (
-    get_unit_vec, get_vec, get_angles, get_nev, get_xyz,
+    VERTICAL_TOL, _wrap_azi, get_unit_vec, get_vec, get_angles, get_nev, get_xyz,
 )
 # from .connector import Connector
 
@@ -79,14 +79,15 @@ class Node:
             Position as a 3-element array. Interpreted as NEV or XYZ
             depending on the ``nev`` flag.
         vec : array_like, optional
-            Unit direction vector (3-element). If provided, ``inc``
-            and ``azi`` are ignored.
+            Unit direction vector (3-element). If provided, ``inc`` is
+            ignored, and ``azi`` too unless the vector is vertical.
         md : float, optional
             Measured depth along the wellbore.
         inc : float, optional
             Inclination angle.
         azi : float, optional
-            Azimuth angle.
+            Azimuth angle. Kept as stated where the direction is vertical,
+            which holds no azimuth of its own.
         unit : str
             Length unit, default ``'meters'``.
         degrees : bool
@@ -147,6 +148,10 @@ class Node:
             # this ignore once get_angles' signature is widened to ArrayLike.
             get_angles(self.vec_xyz).T  # type: ignore[arg-type]
         ).reshape(2)
+        if (azi is not None
+                and np.hypot(self.vec_nev[0], self.vec_nev[1]) < VERTICAL_TOL):
+            stated = np.radians(azi) if degrees else azi
+            self.azi_rad = float(_wrap_azi(stated))
         self.inc_deg, self.azi_deg = (
             np.degrees(np.array([self.inc_rad, self.azi_rad]))
         ).reshape(2)
