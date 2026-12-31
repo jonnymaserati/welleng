@@ -4107,6 +4107,11 @@ def from_connections(
     -------
     survey : Survey
         A Survey object constructed from the connections.
+
+    Raises
+    ------
+    ValueError
+        If the connections have no length.
     """
     from .connector import interpolate_well
 
@@ -4120,6 +4125,9 @@ def from_connections(
     mds_ref = []
     for s in section_data:
         mds_ref.extend([s.md1, s.md_target])
+
+    if not any(s.md_target - s.md1 > 1e-9 for s in section_data):
+        raise ValueError("the connections have no length to make a survey of")
 
     section_data_interp = interpolate_well(section_data, step)  # type: ignore[arg-type]
     # generate lists for survey

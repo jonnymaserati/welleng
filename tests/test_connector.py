@@ -239,6 +239,48 @@ def test_extend_to_tvd_refuses_a_depth_the_well_does_not_reach():
             extend_to_tvd(tvd, node=node, target_inc=inc, dls=3.0)
 
 
+@pytest.mark.parametrize("inc1, inc2", [
+    (0.0, 30.0), (30.0, 0.0), (30.0, 30.0), (34.0, 60.0), (100.0, 60.0),
+    (30.0, None)])
+def test_extend_to_tvd_from_a_node_already_there(inc1, inc2):
+    node = Node(pos=[1.0, 2.0, 3000.0], md=4000.0, inc=inc1, azi=135.0)
+    section, = extend_to_tvd(3000.0, node=node, target_inc=inc2, dls=3.0)
+    np.testing.assert_allclose(
+        section.node_end.pos_nev, [1.0, 2.0, 3000.0], atol=1e-4)
+    assert section.node_end.md == pytest.approx(4000.0, abs=1e-4)
+    with pytest.raises(ValueError, match="no length"):
+        from_connections([section], step=30.0)
+
+
+@pytest.mark.parametrize("inc1", np.arange(0.0, 90.0, 3.0))  # grid-lint: ok cases
+def test_extend_to_tvd_reaches_the_deepest_point_of_the_arc(inc1):
+    """A curve past horizontal is deepest at 90 degrees."""
+    radius = 30.0 / np.radians(3.0)
+    tvd = 3000.0 + radius * (1.0 - np.sin(np.radians(inc1)))
+    node = Node(pos=[0.0, 0.0, 3000.0], md=4000.0, inc=inc1, azi=135.0)
+    section, = extend_to_tvd(tvd, node=node, target_inc=91.0, dls=3.0)
+    assert section.node_end.pos_nev[2] == pytest.approx(tvd, abs=1e-5)
+
+
+def test_extend_to_tvd_stops_at_the_first_of_two_crossings():
+    """From 60 to 130 degrees the arc is at the depth of 75 and of 105."""
+    radius = 30.0 / np.radians(3.0)
+    tvd = 3000.0 + radius * (np.sin(np.radians(75.0)) - np.sin(np.radians(60.0)))
+    node = Node(pos=[0.0, 0.0, 3000.0], md=4000.0, inc=60.0, azi=135.0)
+    section, = extend_to_tvd(tvd, node=node, target_inc=130.0, dls=3.0)
+    assert section.node_end.inc_deg == pytest.approx(75.0, abs=1e-6)
+    assert section.node_end.md == pytest.approx(4150.0, abs=1e-6)
+
+
+def test_extend_to_tvd_stays_on_the_arc():
+    """Above its start the arc from 60 to 130 degrees has only that of 125."""
+    radius = 30.0 / np.radians(3.0)
+    tvd = 3000.0 + radius * (np.sin(np.radians(125.0)) - np.sin(np.radians(60.0)))
+    node = Node(pos=[0.0, 0.0, 3000.0], md=4000.0, inc=60.0, azi=135.0)
+    section, = extend_to_tvd(tvd, node=node, target_inc=130.0, dls=3.0)
+    assert section.node_end.inc_deg == pytest.approx(125.0, abs=1e-6)
+
+
 def test_extend_to_tvd_from_surface_by_default():
     section, = extend_to_tvd(500.0)
     np.testing.assert_allclose(section.node_end.pos_nev, [0.0, 0.0, 500.0])

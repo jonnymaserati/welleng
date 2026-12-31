@@ -21,7 +21,9 @@ import yaml
 
 import welleng
 from welleng.composition import SurveyComposition, SurveySection
-from welleng.connector import Connector, drop_off, extend_to_tvd
+from welleng.connector import (
+    Connector, drop_off, extend_to_tvd, interpolate_well,
+)
 from welleng.error import ERROR_MODELS
 from welleng.errors.propagation import propagation_mode
 from welleng.node import Node
@@ -203,6 +205,32 @@ def test_the_size_of_a_planned_well_does_not_depend_on_its_heading():
                              survey_header=_header("grid"), error_model="BLIND")
         size.append(np.linalg.eigvalsh(s.cov_nev[-1])[-1])
     np.testing.assert_allclose(size, size[0], rtol=1e-6)
+
+
+@pytest.mark.parametrize("target_inc", [None, 0.0])
+def test_a_vertical_section_with_none_stated_passes_none_on(target_inc):
+    """However the vertical part of a planned well is made."""
+    top = extend_to_tvd(1500.0, target_inc=target_inc)
+    assert top[-1].node_end.pos_nev[2] == pytest.approx(1500.0)
+    build = Connector(node1=top[-1].node_end,
+                      node2=Node(pos=[-900.0, 0.0, 2600.0]))
+    s = from_connections([*top, build], step=30.0)
+    np.testing.assert_allclose(s.azi_grid_deg, 180.0, atol=1e-6)
+    # the same from drop_off
+    end = drop_off(0.0, 3.0, delta_md=1500.0)[-1]
+    build = Connector(node1=end, node2=Node(pos=[-900.0, 0.0, 2600.0]))
+    s = from_connections([build], step=30.0)
+    np.testing.assert_allclose(s.azi_grid_deg, 180.0, atol=1e-6)
+
+
+def test_wells_that_do_not_join_share_no_azimuth():
+    one = Connector(node1=Node(pos=[0.0, 0.0, 0.0], md=0.0, inc=20.0, azi=77.0),
+                    md2=300.0)
+    two = Connector(pos1=[50.0, 0.0, 0.0], vec1=[0.0, 0.0, 1.0], md2=300.0)
+    first, second = interpolate_well([one], 30.0), interpolate_well([two], 30.0)
+    both = interpolate_well([one, two], 30.0)
+    for alone, together in zip([*first, *second], both, strict=True):
+        np.testing.assert_array_equal(alone["azi"], together["azi"])
 
 
 def test_a_curve_through_vertical_has_there_the_azimuth_above_it():

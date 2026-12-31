@@ -1562,7 +1562,9 @@ def interpolate_well(
         'min_curve': get_min_curve
     }
 
-    data = []
+    data: list = []
+    wells: list = []
+    end = None
     if type(sections) is not list:
         sections = [sections]
     for s in sections:
@@ -1578,7 +1580,23 @@ def interpolate_well(
                         d['md'], md, rtol=0.0, atol=1e-6)] = stated
         data.extend(pieces)
 
-    azi = np.concatenate([d['azi'] for d in data]) if data else np.empty(0)
+        # sections that do not join are separate wells
+        if end is not None and np.allclose(s.pos1, end, rtol=0.0, atol=1e-6):
+            wells[-1].extend(pieces)
+        else:
+            wells.append(list(pieces))
+        end = s.pos_target
+
+    for well in wells:
+        _fill_azi(well)
+
+    return data
+
+
+def _fill_azi(data: list) -> None:
+    """Give the points of one well without an azimuth (nan) that of the point
+    above, or with none above it that of the first below, or else 0."""
+    azi = np.concatenate([d['azi'] for d in data])
     known = np.flatnonzero(~np.isnan(azi))
     if len(known) == 0:
         azi[:] = 0.0
@@ -1589,8 +1607,6 @@ def interpolate_well(
     for d in data:
         d['azi'] = azi[start:start + len(d['azi'])]
         start += len(d['azi'])
-
-    return data
 
 
 def _stated_azi(node: Optional[Node]) -> Optional[float]:
@@ -2085,11 +2101,14 @@ def _along(
 ) -> Node:
     """The node at ``inc`` (radians) that lies ``out`` along the azimuth of
     ``node`` and ``down`` below it."""
-    azi = node.azi_rad
+    azi = float(node.azi_rad)  # type: ignore[arg-type]  # set on a node with a direction
     return Node(
         pos=np.array(node.pos_nev) + [
-            out * np.cos(azi), out * np.sin(azi), down],  # type: ignore[arg-type]  # set on a node with a direction
-        inc=inc, azi=azi, degrees=False, md=node.md + length,  # type: ignore[operator]  # md set by the callers
+            out * np.cos(azi), out * np.sin(azi), down],
+        # a vertical node without a stated azimuth passes none on
+        vec=get_vec(inc, azi, nev=True, deg=False).reshape(3),
+        azi=_stated_azi(node), degrees=False,
+        md=node.md + length,  # type: ignore[operator]  # md set by the callers
     )
 
 
@@ -2169,7 +2188,10 @@ def extend_to_tvd(
     target_inc : float or None
         Target inclination in degrees at the target TVD.
         If provided, the well turns to this inclination as in ``drop_off``
-        and holds tangent to the target TVD.
+        and holds tangent to the target TVD, also where the curve passes that
+        depth on its way (to an inclination above 90 degrees, for example).
+        Only where the hold does not reach the depth does the well stop within
+        the curve, where it first gets there.
     dls : float or None
         Design DLS in deg/30m. Defaults to 2.5 if None and
         target_inc is provided.
@@ -2179,7 +2201,8 @@ def extend_to_tvd(
     list
         A list of Connector objects. Contains one Connector (curve only)
         or two (curve plus tangent hold) if the target inclination was
-        achieved within the section.
+        achieved within the section. From a node already at the depth it can
+        be one Connector without length.
 
     Raises
     ------
@@ -2234,10 +2257,15 @@ def extend_to_tvd(
         else:
             # the target lies within the arc: solve its depth for inclination
             turn = 1.0 if inc2 >= inc1 else -1.0
-            sine = np.sin(inc1) + turn * (target_tvd - tvd) / radius
-            crossings = [] if abs(sine) > 1.0 else [
-                i for i in (np.arcsin(sine), np.pi - np.arcsin(sine))
-                if min(inc1, inc2) <= i <= max(inc1, inc2)]
+            sine = np.clip(
+                np.sin(inc1) + turn * (target_tvd - tvd) / radius, -1.0, 1.0)
+            # held to the arc, and kept where it is at the depth: a rounding
+            # at an end of the arc or its deepest point is not out of reach
+            crossings = [
+                i for i in np.clip([np.arcsin(sine), np.pi - np.arcsin(sine)],
+                                   min(inc1, inc2), max(inc1, inc2))
+                if abs(tvd + _inclination_arc(inc1, i, radius)[1]
+                       - target_tvd) <= tol]
             if not crossings:
                 raise unreachable
             inc = min(crossings, key=lambda i: abs(i - inc1))
@@ -2248,7 +2276,7 @@ def extend_to_tvd(
     if curve is not None:
         connections.append(Connector(
             node1=node, node2=Node(
-                pos=curve.pos_nev, inc=curve.inc_rad, azi=curve.azi_rad,
+                pos=curve.pos_nev, vec=curve.vec_nev, azi=_stated_azi(curve),
                 degrees=False),
             dls_design=dls, force_min_curve=True
         ))
