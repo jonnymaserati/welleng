@@ -259,8 +259,28 @@ def test_extend_to_tvd_reaches_the_deepest_point_of_the_arc(inc1):
     radius = 30.0 / np.radians(3.0)
     tvd = 3000.0 + radius * (1.0 - np.sin(np.radians(inc1)))
     node = Node(pos=[0.0, 0.0, 3000.0], md=4000.0, inc=inc1, azi=135.0)
-    section, = extend_to_tvd(tvd, node=node, target_inc=91.0, dls=3.0)
-    assert section.node_end.pos_nev[2] == pytest.approx(tvd, abs=1e-5)
+    for past in (0.0, 1e-7):            # a depth worked out elsewhere
+        section, = extend_to_tvd(tvd + past, node=node, target_inc=91.0, dls=3.0)
+        assert section.node_end.pos_nev[2] == pytest.approx(tvd, abs=1e-5)
+
+
+def test_extend_to_tvd_does_not_stop_short_of_a_depth_just_below():
+    """From 100 degrees the arc rises first, and is back at its start's depth
+    at 80 degrees, 200 m on."""
+    node = Node(pos=[0.0, 0.0, 3000.0], md=4000.0, inc=100.0, azi=135.0)
+    for below in (1e-6, 9e-6, 2e-5):
+        end = extend_to_tvd(3000.0 + below, node=node, target_inc=60.0,
+                            dls=3.0)[-1].node_end
+        assert end.inc_deg == pytest.approx(80.0, abs=1e-4)
+        assert end.md == pytest.approx(4200.0, abs=1e-3)
+
+
+@pytest.mark.parametrize("dls", [0.0, -1.0])
+def test_a_turn_without_a_dogleg_severity_is_refused(dls):
+    with pytest.raises(ValueError, match="dls must be greater"):
+        drop_off(30.0, dls)
+    with pytest.raises(ValueError, match="dls must be greater"):
+        extend_to_tvd(500.0, target_inc=30.0, dls=dls)
 
 
 def test_extend_to_tvd_stops_at_the_first_of_two_crossings():

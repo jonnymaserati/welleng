@@ -223,6 +223,43 @@ def test_a_vertical_section_with_none_stated_passes_none_on(target_inc):
     np.testing.assert_allclose(s.azi_grid_deg, 180.0, atol=1e-6)
 
 
+@pytest.mark.parametrize("pos1", [None, [0.0, 0.0, 1500.0001]])
+def test_sections_joined_by_measured_depth_are_one_well(pos1):
+    """``pos1`` left at its default, or a little off the end above."""
+    hold = Connector(vec1=[0.0, 0.0, 1.0], md2=1500.0)
+    where = {} if pos1 is None else {"pos1": pos1}
+    build = Connector(vec1=[0.0, 0.0, 1.0], md1=1500.0, inc2=60.0, azi2=180.0,
+                      md2=3000.0, **where)
+    s = from_connections([hold, build], step=30.0)
+    assert (s.inc_rad[s.md <= 1500.0] == 0.0).all()
+    np.testing.assert_allclose(s.azi_grid_deg, 180.0, atol=1e-6)
+
+
+def test_a_second_curve_through_vertical_has_there_the_azimuth_above(monkeypatch):
+    """A turn from azimuth 0 to 90 degrees, 300 m of hold at 30 degrees, then
+    over vertical to 30 degrees on the other side."""
+    radius = 30.0 / np.radians(3.0)
+    start = Node(pos=[0.0, 0.0, 0.0], md=0.0, inc=10.0, azi=0.0)
+    first = Connector(node1=start, node2=Node(inc=30.0, azi=90.0), dls_design=3.0)
+    end = np.array(first.node_end.pos_nev) + 300.0 * np.array(first.node_end.vec_nev)
+    # with a point of the 100 m steps at vertical, 600 m below the first curve
+    top = Node(pos=[0.0, 0.0, 0.0], md=100.0 - first.md_target % 100.0,
+               inc=10.0, azi=0.0)
+    c = Connector(node1=top, node2=Node(
+        pos=end + [0.0, 0.0, 2.0 * radius * np.sin(np.radians(30.0))],
+        inc=30.0, azi=270.0), dls_design=3.0)
+    assert c.method == "curve_hold_curve"
+    assert c.md_target == pytest.approx(top.md + first.md_target + 900.0, abs=1e-3)
+    # the solver meets the vertical within a rounding
+    monkeypatch.setattr("welleng.connector.VERTICAL_TOL", 1e-6)
+    data = interpolate_well([c], step=100.0)
+    inc = np.concatenate([d["inc"] for d in data])
+    azi = np.degrees(np.concatenate([d["azi"] for d in data]))
+    at = int(np.argmin(inc))
+    assert inc[at] < 1e-6
+    assert azi[at] == pytest.approx(90.0, abs=1e-3)
+
+
 def test_wells_that_do_not_join_share_no_azimuth():
     one = Connector(node1=Node(pos=[0.0, 0.0, 0.0], md=0.0, inc=20.0, azi=77.0),
                     md2=300.0)

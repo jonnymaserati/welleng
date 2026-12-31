@@ -1580,12 +1580,14 @@ def interpolate_well(
                         d['md'], md, rtol=0.0, atol=1e-6)] = stated
         data.extend(pieces)
 
-        # sections that do not join are separate wells
-        if end is not None and np.allclose(s.pos1, end, rtol=0.0, atol=1e-6):
+        # sections that join neither in depth nor in position are separate wells
+        if end is not None and (
+                np.isclose(s.md1, end[0], rtol=0.0, atol=1e-6)
+                or np.allclose(s.pos1, end[1], rtol=0.0, atol=1e-6)):
             wells[-1].extend(pieces)
         else:
             wells.append(list(pieces))
-        end = s.pos_target
+        end = s.md_target, s.pos_target
 
     for well in wells:
         _fill_azi(well)
@@ -2145,6 +2147,8 @@ def drop_off(
         (the arc endpoint) or two (arc endpoint plus tangent endpoint)
         if the target inclination was achieved within the section.
     """
+    if not dls > 0.0:
+        raise ValueError(f"dls must be greater than zero to turn, not {dls}")
     node = _start_node(node)
     radius = radius_from_dls(dls)
     if isinstance(delta_md, np.ndarray):
@@ -2248,8 +2252,8 @@ def extend_to_tvd(
         curve, tangent = None, end
     else:
         dls = 2.5 if dls is None else dls
-        radius = radius_from_dls(dls)
         arc = drop_off(target_inc, dls, node=node)[0]
+        radius = radius_from_dls(dls)
         inc2 = float(np.radians(target_inc))
         end = hold(arc, inc2)
         if end is not None:
@@ -2261,11 +2265,12 @@ def extend_to_tvd(
                 np.sin(inc1) + turn * (target_tvd - tvd) / radius, -1.0, 1.0)
             # held to the arc, and kept where it is at the depth: a rounding
             # at an end of the arc or its deepest point is not out of reach
-            crossings = [
-                i for i in np.clip([np.arcsin(sine), np.pi - np.arcsin(sine)],
-                                   min(inc1, inc2), max(inc1, inc2))
-                if abs(tvd + _inclination_arc(inc1, i, radius)[1]
-                       - target_tvd) <= tol]
+            found = [
+                (abs(tvd + _inclination_arc(inc1, i, radius)[1] - target_tvd), i)
+                for i in np.clip([np.arcsin(sine), np.pi - np.arcsin(sine)],
+                                 min(inc1, inc2), max(inc1, inc2))]
+            crossings = ([i for miss, i in found if miss <= 1e-8]
+                         or [i for miss, i in found if miss <= tol])
             if not crossings:
                 raise unreachable
             inc = min(crossings, key=lambda i: abs(i - inc1))
