@@ -179,6 +179,72 @@ def test_extend_to_tvd(tol=1e-4):
     pass
 
 
+@pytest.mark.parametrize("azi", [0.0, 135.0, 300.0])
+@pytest.mark.parametrize("inc2", [0.0, 10.0, 30.0, 60.0, 90.0])
+@pytest.mark.parametrize("inc1", [0.0, 5.0, 30.0, 85.0])
+def test_drop_off_turns_straight_to_the_inclination(inc1, inc2, azi):
+    """Reference: the arc of a circle in the vertical plane of the azimuth, its
+    length the change of inclination over the dogleg severity."""
+    node = Node(pos=[10.0, 20.0, 3000.0], md=4000.0, inc=inc1, azi=azi)
+    radius = 30.0 / np.radians(3.0)
+    i1, i2, a = np.radians([inc1, inc2, azi])
+    md = 4000.0 + abs(inc2 - inc1) * 10.0
+    out = radius * abs(np.cos(i1) - np.cos(i2))
+    down = radius * abs(np.sin(i2) - np.sin(i1))
+    end, = drop_off(inc2, 3.0, node=node)
+    np.testing.assert_allclose(
+        end.pos_nev, [10.0 + out * np.cos(a), 20.0 + out * np.sin(a),
+                      3000.0 + down], atol=1e-8)
+    np.testing.assert_allclose([end.md, end.inc_deg, end.azi_deg],
+                               [md, inc2, azi], atol=1e-8)
+    # a longer section holds, a shorter one stops on the way
+    held = drop_off(inc2, 3.0, delta_md=2000.0, node=node)[-1]
+    np.testing.assert_allclose([held.md, held.inc_deg, held.azi_deg],
+                               [6000.0, inc2, azi], atol=1e-8)
+    if abs(inc2 - inc1) > 5.0:
+        part, = drop_off(inc2, 3.0, delta_md=50.0, node=node)
+        np.testing.assert_allclose(
+            [part.md, part.inc_deg],
+            [4050.0, inc1 + 5.0 * np.sign(inc2 - inc1)], atol=1e-8)
+
+
+@pytest.mark.parametrize("inc1, inc2, tvd, count", [
+    (0.0, 30.0, 3900.0, 2), (5.0, 10.0, 3900.0, 2), (30.0, 30.0, 3900.0, 2),
+    (30.0, 0.0, 3900.0, 2), (85.0, 60.0, 3900.0, 2), (85.0, 10.0, 3900.0, 2),
+    (0.0, 60.0, 3200.0, 1), (60.0, 0.0, 3040.0, 1), (0.0, 90.0, 3500.0, 1),
+    (30.0, None, 3500.0, 1), (0.0, None, 3500.0, 1),
+])
+def test_extend_to_tvd_lands_on_it(inc1, inc2, tvd, count):
+    node = Node(pos=[0.0, 0.0, 3000.0], md=4000.0, inc=inc1, azi=135.0)
+    sections = extend_to_tvd(tvd, node=node, target_inc=inc2, dls=3.0)
+    end = sections[-1].node_end
+    assert len(sections) == count
+    assert end.pos_nev[2] == pytest.approx(tvd, abs=1e-6)
+    assert end.azi_deg == pytest.approx(135.0, abs=1e-6)
+    if count == 2:
+        assert end.inc_deg == pytest.approx(inc2, abs=1e-6)
+    # never turns further than from one inclination to the other
+    survey = from_connections(sections, step=10.0)
+    low, high = sorted([inc1, inc1 if inc2 is None else inc2])
+    inc = np.degrees(survey.inc_rad)
+    assert inc.min() > low - 1e-6 and inc.max() < high + 1e-6
+    assert survey.tvd[-1] == pytest.approx(tvd, abs=1e-6)
+    assert survey.md[-1] == pytest.approx(end.md, abs=1e-6)
+
+
+def test_extend_to_tvd_refuses_a_depth_the_well_does_not_reach():
+    node = Node(pos=[0.0, 0.0, 3000.0], md=4000.0, inc=30.0, azi=135.0)
+    for tvd, inc in ((2900.0, None), (2900.0, 0.0), (5000.0, 90.0)):
+        with pytest.raises(ValueError, match="does not reach"):
+            extend_to_tvd(tvd, node=node, target_inc=inc, dls=3.0)
+
+
+def test_extend_to_tvd_from_surface_by_default():
+    section, = extend_to_tvd(500.0)
+    np.testing.assert_allclose(section.node_end.pos_nev, [0.0, 0.0, 500.0])
+    assert section.node_end.md == pytest.approx(500.0)
+
+
 def test_clc_connector(n=1000, seed=42, radius=1.0, tol=1e-3):
     """Round-trip test for the CLC connector using make_clc_path.
 

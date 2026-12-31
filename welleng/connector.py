@@ -14,13 +14,12 @@ from typing import Any, Optional, Union
 
 import numpy as np
 from numpy.typing import ArrayLike
-from scipy.optimize import minimize
 
 from .node import Node, get_node_params
 from .sawaryn_analytical import max_radius, solve_clc
 from .utils import (
     dls_from_radius, get_angles,
-    VERTICAL_TOL, arc_step, get_dogleg, get_nev, get_rf, get_vec, radius_from_dls, get_arc
+    VERTICAL_TOL, arc_step, get_dogleg, get_nev, get_rf, get_vec, radius_from_dls
 )
 
 
@@ -2068,13 +2067,41 @@ def connect_points(
     return connections
 
 
+def _inclination_arc(
+    inc1: float, inc2: float, radius: float
+) -> tuple[float, float, float]:
+    """The (outward, downward, along hole) lengths of an arc in a vertical
+    plane between two inclinations in radians."""
+    turn = 1.0 if inc2 >= inc1 else -1.0
+    return (
+        turn * radius * (np.cos(inc1) - np.cos(inc2)),
+        turn * radius * (np.sin(inc2) - np.sin(inc1)),
+        radius * abs(inc2 - inc1),
+    )
+
+
+def _along(
+    node: Node, inc: float, out: float, down: float, length: float
+) -> Node:
+    """The node at ``inc`` (radians) that lies ``out`` along the azimuth of
+    ``node`` and ``down`` below it."""
+    azi = node.azi_rad
+    return Node(
+        pos=np.array(node.pos_nev) + [
+            out * np.cos(azi), out * np.sin(azi), down],  # type: ignore[arg-type]  # set on a node with a direction
+        inc=inc, azi=azi, degrees=False, md=node.md + length,  # type: ignore[operator]  # md set by the callers
+    )
+
+
 def drop_off(
     target_inc: float, dls: float, delta_md: float | None = None,
     node: Node | None = None, tol: float = 1e-5
 ) -> list:
     """Computes trajectory sections to drop off (or build) to a target inclination.
 
-    Use ``extend_to_tvd`` if a specific TVD target is also required.
+    The section turns in the vertical plane of the node's azimuth, straight to
+    the target inclination, and keeps the azimuth. Use ``extend_to_tvd`` if a
+    specific TVD target is also required.
 
     Parameters
     ----------
@@ -2086,7 +2113,8 @@ def drop_off(
         Maximum section length in meters. If None, the section
         is unconstrained.
     node : Node or None
-        Starting Node. Defaults to surface pointing down.
+        Starting Node. Defaults to surface pointing down. From a vertical node
+        the section builds along the azimuth stated for it (0 if none).
     tol : float
         Tolerance for tangent section length; sections shorter than
         this are omitted.
@@ -2098,65 +2126,29 @@ def drop_off(
         (the arc endpoint) or two (arc endpoint plus tangent endpoint)
         if the target inclination was achieved within the section.
     """
-    def _drop_off(
-            x: tuple,
-            node: Node,
-            return_data: bool = False
-    ) -> Any:  # returns arc data (tuple) or the inc residual (float) per flag
-        dogleg, toolface = x
-        pos2, vec2, arc_length = get_arc(
-            dogleg, radius,
-            0 if -np.pi / 2 <= toolface <= np.pi / 2 else np.pi,
-            node.pos_nev, node.vec_nev
-        )
-        if return_data:
-            return (pos2, vec2, arc_length)
-        else:
-            inc, _ = np.degrees(
-                get_angles(vec2, nev=True)[0]
-            )
-            return abs(inc - target_inc)
-
-    node = Node() if node is None else node
-    node.md = 0 if node.md is None else node.md
+    node = _start_node(node)
     radius = radius_from_dls(dls)
     if isinstance(delta_md, np.ndarray):
         delta_md = delta_md[0]
-    max_dogleg = (
-        2 * np.pi if delta_md is None
-        else delta_md / radius
-    )
+    inc1, inc2 = float(node.inc_rad), float(np.radians(target_inc))  # type: ignore[arg-type]
+    if delta_md is not None and radius * abs(inc2 - inc1) > delta_md:
+        inc2 = inc1 + np.copysign(delta_md / radius, inc2 - inc1)
+    out, down, length = _inclination_arc(inc1, inc2, radius)
+    nodes = [_along(node, inc2, out, down, length)]
+    tangent = 0.0 if delta_md is None else delta_md - length
+    if tangent > tol:
+        nodes.append(_along(
+            nodes[0], inc2, tangent * np.sin(inc2), tangent * np.cos(inc2),
+            tangent))
+    return nodes
 
-    args = (node,)
-    bounds = [
-        [0, min(2 * np.pi, max_dogleg)],
-        [-np.pi, np.pi]
-    ]
-    x0 = [bounds[0][1] / 2, np.pi]
-    result = minimize(
-        _drop_off, x0, args=args, bounds=bounds,
-        method="SLSQP"
-    )
-    pos2, vec2, arc_length = _drop_off(
-        result.x, *args, return_data=True
-    )
-    tangent_length = (
-        0 if delta_md is None
-        else delta_md - arc_length
-    )
-    node2 = Node(
-        pos=pos2, vec=vec2, azi=_stated_azi(node), degrees=False,
-        md=node.md + arc_length
-    )
-    if tangent_length > tol:
-        pos3 = pos2 + tangent_length * vec2
-        node3 = Node(
-            pos=pos3, vec=vec2, azi=_stated_azi(node), degrees=False,
-            md=node2.md + tangent_length  # type: ignore[operator]  # Node.md is Optional but set on node2 above
-        )
-        return [node2, node3]
-    else:
-        return [node2]
+
+def _start_node(node: Node | None) -> Node:
+    """The node to extend from, at the surface pointing down where None."""
+    if node is None:
+        node = Node(pos=[0.0, 0.0, 0.0], vec=[0.0, 0.0, 1.0])
+    node.md = 0 if node.md is None else node.md
+    return node
 
 
 def extend_to_tvd(
@@ -2173,10 +2165,10 @@ def extend_to_tvd(
     node : Node or None
         Starting Node. Defaults to surface pointing down.
     delta_md : float or None
-        Maximum section length in meters. If None, unconstrained.
+        Not used: the length is calculated. Kept so that existing calls work.
     target_inc : float or None
         Target inclination in degrees at the target TVD.
-        If provided, the solver attempts to achieve this inclination
+        If provided, the well turns to this inclination as in ``drop_off``
         and holds tangent to the target TVD.
     dls : float or None
         Design DLS in deg/30m. Defaults to 2.5 if None and
@@ -2189,6 +2181,12 @@ def extend_to_tvd(
         or two (curve plus tangent hold) if the target inclination was
         achieved within the section.
 
+    Raises
+    ------
+    ValueError
+        If the well does not reach the target TVD: it is above the node of a
+        well that points down, for example, or the hold is horizontal.
+
     Examples
     --------
     A well at 30 degrees inclination dropping to vertical:
@@ -2196,80 +2194,70 @@ def extend_to_tvd(
     >>> import welleng as we
     >>> node = we.node.Node(pos=[0, 0, 3000], md=4000, inc=30, azi=135)
     >>> connectors = we.connector.extend_to_tvd(
-    ...     target_tvd=3200, node=node, target_inc=0, dls=3
+    ...     target_tvd=3400, node=node, target_inc=0, dls=3
     ... )
+    >>> [round(float(c.node_end.pos_nev[2]), 3) for c in connectors]
+    [3286.479, 3400.0]
     """
-    if node is None:
-        node = Node()
-    node.md = 0 if node.md is None else node.md  # default value is None which complicates things
-    _delta_md = 1e-8 if delta_md is None else delta_md
-    connections = []
+    node = _start_node(node)
+    inc1 = float(node.inc_rad)  # type: ignore[arg-type]
+    tvd = float(node.pos_nev[2])  # type: ignore[index]  # node.pos_nev Optional on Node but set here
+    tol = 1e-5
+    unreachable = ValueError(
+        f"a well at tvd {tvd} m and inclination {np.degrees(inc1):.4g} deg does "
+        f"not reach tvd {target_tvd} m"
+        + ("" if target_inc is None else f" at inclination {target_inc} deg"))
+
+    def hold(start: Node, inc: float) -> Optional[Node]:
+        """The end of a tangent at the target, or None where it goes away."""
+        down = target_tvd - start.pos_nev[2]  # type: ignore[index]
+        if abs(down) <= tol:
+            return start
+        length = down / np.cos(inc) if abs(np.cos(inc)) > 1e-12 else -1.0
+        if length < 0.0:
+            return None
+        return _along(start, inc, length * np.sin(inc), down, length)
+
     if target_inc is None:
-        def _extend_tvd(
-            delta_md: float, pos: ArrayLike, vec: ArrayLike,
-            target_tvd: float, return_data: bool = False
-        ) -> Any:  # returns pos (ndarray) or the tvd residual (float) per flag
-            pos2 = np.array(pos) + delta_md * np.array(vec)
-            if return_data:
-                return pos2
-            else:
-                return abs(pos2[2] - target_tvd)
-
-        args: tuple = (node.pos_nev, node.vec_nev, target_tvd)
-        bounds = [[0, None]]
-        result = minimize(
-            _extend_tvd,
-            _delta_md,
-            args=args,
-            bounds=bounds,
-            method="Powell"
-        )
-        pos2 = _extend_tvd(result.x, *args, return_data=True)  # type: ignore[misc]  # star-args expansion into scipy.optimize callback
-        connections.append(Connector(
-            node1=node,
-            pos2=pos2,
-            dls_design=dls, force_min_curve=True
-        ))
+        end = hold(node, inc1)
+        if end is None:
+            raise unreachable
+        curve, tangent = None, end
     else:
-        def _drop_off(
-            delta_md: float, target_inc: float, target_tvd: float,
-            dls: float, node: Node, return_data: bool = False
-        ) -> Any:  # returns nodes (list) or the tvd residual (float) per flag
-            nodes = drop_off(
-                target_inc, dls, delta_md, node
-            )
-            if return_data:
-                return nodes
-            else:
-                return abs(nodes[-1].pos_nev[2] - target_tvd)
-
         dls = 2.5 if dls is None else dls
-        args = (target_inc, target_tvd, dls, node)
-        bounds = [
-            [min(target_tvd - node.pos_nev[2], _delta_md), None]  # type: ignore[index]  # node.pos_nev Optional on Node but set here
-        ]
-        x0 = _delta_md
-        result = minimize(
-            _drop_off,
-            x0,
-            args=args,
-            bounds=bounds,
-            method='Powell'
-        )
-        nodes = _drop_off(
-            result.x, *args, return_data=True
-        )
+        radius = radius_from_dls(dls)
+        arc = drop_off(target_inc, dls, node=node)[0]
+        inc2 = float(np.radians(target_inc))
+        end = hold(arc, inc2)
+        if end is not None:
+            curve, tangent = arc, None if end is arc else end
+        else:
+            # the target lies within the arc: solve its depth for inclination
+            turn = 1.0 if inc2 >= inc1 else -1.0
+            sine = np.sin(inc1) + turn * (target_tvd - tvd) / radius
+            crossings = [] if abs(sine) > 1.0 else [
+                i for i in (np.arcsin(sine), np.pi - np.arcsin(sine))
+                if min(inc1, inc2) <= i <= max(inc1, inc2)]
+            if not crossings:
+                raise unreachable
+            inc = min(crossings, key=lambda i: abs(i - inc1))
+            curve = _along(node, inc, *_inclination_arc(inc1, inc, radius))
+            tangent = None
+
+    connections = []
+    if curve is not None:
         connections.append(Connector(
-            node1=node,
-            pos2=nodes[0].pos_nev, vec2=nodes[0].vec_nev,
+            node1=node, node2=Node(
+                pos=curve.pos_nev, inc=curve.inc_rad, azi=curve.azi_rad,
+                degrees=False),
             dls_design=dls, force_min_curve=True
         ))
-        if len(nodes) > 1:
-            connections.append(Connector(
-                node1=connections[-1].node_end,
-                pos2=nodes[-1].pos_nev,
-                dls_design=dls, force_min_curve=True
-            ))
+    if tangent is not None:
+        connections.append(Connector(
+            node1=connections[-1].node_end if connections else node,
+            pos2=tangent.pos_nev,
+            dls_design=dls, force_min_curve=True
+        ))
     return connections
 
 
