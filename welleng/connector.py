@@ -434,8 +434,10 @@ class Connector:
             self.azi_target = azi2
 
         # the azimuths stated for the two ends, which their vectors do not hold
-        # where they are vertical
-        if azi_start is None:
+        # where they are vertical; None where a vertical end has none
+        if azi_start is None and (
+                azi1 is not None
+                or np.hypot(self.vec1[0], self.vec1[1]) >= VERTICAL_TOL):
             azi_start = float(self.azi1)
         if azi_end is None and azi2 is not None:
             azi_end = float(np.radians(azi2) if degrees else azi2)
@@ -1548,8 +1550,10 @@ def interpolate_well(
     -------
     list
         A list of interpolated survey data dictionaries. A vertical point has
-        the azimuth stated for the start of its section, or for the end where
-        it is the end.
+        the azimuth stated for it, at the start or end of a section, or else
+        that of the point above. With none stated above it, it has that of the
+        first point below that is not vertical, which the well builds to, and
+        0 only where the whole well is vertical.
     """
     method = {
         'hold': get_interpolate_hold,
@@ -1565,17 +1569,34 @@ def interpolate_well(
     for s in sections:
         pieces = method[s.method](s, step)
         for d in pieces:
+            d['azi'] = np.array(d['azi'], dtype=float)
             vertical = np.hypot(d['vec'][:, 0], d['vec'][:, 1]) < VERTICAL_TOL
-            at_end = np.isclose(d['md'], s.md_target, rtol=0.0, atol=1e-6)
-            d['azi'] = np.where(vertical, np.where(
-                at_end, s.node_end.azi_rad, s.node_start.azi_rad), d['azi'])
+            d['azi'][vertical] = np.nan
+            for node, md in ((s.node_end, s.md_target), (s.node_start, s.md1)):
+                stated = _stated_azi(node)
+                if stated is not None:
+                    d['azi'][vertical & np.isclose(
+                        d['md'], md, rtol=0.0, atol=1e-6)] = stated
         data.extend(pieces)
+
+    azi = np.concatenate([d['azi'] for d in data]) if data else np.empty(0)
+    known = np.flatnonzero(~np.isnan(azi))
+    if len(known) == 0:
+        azi[:] = 0.0
+    else:
+        above = np.searchsorted(known, np.arange(len(azi)), side='right') - 1
+        azi = azi[known[np.maximum(above, 0)]]
+    start = 0
+    for d in data:
+        d['azi'] = azi[start:start + len(d['azi'])]
+        start += len(d['azi'])
 
     return data
 
 
 def _stated_azi(node: Optional[Node]) -> Optional[float]:
-    """The azimuth of a node, in radians, or None where it has none stated."""
+    """The azimuth of a node, in radians, or None where it is vertical and has
+    none stated."""
     if node is None or not getattr(node, "_azi_stated", False):
         return None
     return node.azi_rad

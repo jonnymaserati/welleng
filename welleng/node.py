@@ -121,8 +121,7 @@ class Node:
         nev: bool,
         degrees: bool,
     ) -> None:
-        # a vertical vector alone states no azimuth, though 0 is reported
-        self._azi_stated = azi is not None
+        self._azi_stated = False
         if all(v is None for v in [inc, azi, vec]):
             self.vec_xyz = None
             self.vec_nev = None
@@ -150,8 +149,10 @@ class Node:
             # this ignore once get_angles' signature is widened to ArrayLike.
             get_angles(self.vec_xyz).T  # type: ignore[arg-type]
         ).reshape(2)
-        if (azi is not None
-                and np.hypot(self.vec_nev[0], self.vec_nev[1]) < VERTICAL_TOL):
+        vertical = np.hypot(self.vec_nev[0], self.vec_nev[1]) < VERTICAL_TOL
+        # a vertical vector alone states no azimuth, though 0 is reported
+        self._azi_stated = bool(azi is not None or not vertical)
+        if azi is not None and vertical:
             stated = np.radians(azi) if degrees else azi
             self.azi_rad = float(_wrap_azi(stated))
         self.inc_deg, self.azi_deg = (

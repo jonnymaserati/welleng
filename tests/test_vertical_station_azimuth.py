@@ -21,7 +21,7 @@ import yaml
 
 import welleng
 from welleng.composition import SurveyComposition, SurveySection
-from welleng.connector import Connector, extend_to_tvd
+from welleng.connector import Connector, drop_off, extend_to_tvd
 from welleng.error import ERROR_MODELS
 from welleng.errors.propagation import propagation_mode
 from welleng.node import Node
@@ -144,7 +144,7 @@ def test_connections_keep_the_azimuth_stated_for_a_vertical_end():
     turned = Connector(node1=top, node2=Node(inc=0.0, azi=200.0, md=100.0))
     s = from_connections([turned], step=30.0)
     np.testing.assert_allclose(s.azi_grid_deg, [70.0, 70.0, 70.0, 70.0, 200.0])
-    # none stated: 0, as before
+    # none stated in a well that is vertical all the way: 0
     bare = Connector(pos1=[0.0, 0.0, 0.0], vec1=[0.0, 0.0, 1.0], md2=100.0)
     assert bare.node_end.azi_deg == 0.0
     # angles in degrees and in radians
@@ -160,6 +160,9 @@ def test_a_drop_to_vertical_without_an_azimuth_continues_the_one_above():
     dropped = extend_to_tvd(target_tvd=3800.0, node=node, target_inc=0.0, dls=3.0)
     s = from_connections(dropped, step=30.0)
     np.testing.assert_allclose(s.azi_grid_deg, 135.0, atol=1e-3)
+    # from a node given by its vector
+    by_vector = Node(pos=[0.0, 0.0, 3000.0], md=4000.0, vec=node.vec_nev)
+    assert drop_off(0.0, 3.0, node=by_vector)[-1].azi_deg == pytest.approx(135.0)
     # by way of a hold on another azimuth
     c = Connector(node1=Node(pos=[0.0, 0.0, 0.0], md=0.0, inc=0.0, azi=10.0),
                   node2=Node(pos=[0.0, 800.0, 2500.0], vec=[0.0, 0.0, 1.0]))
@@ -168,6 +171,48 @@ def test_a_drop_to_vertical_without_an_azimuth_continues_the_one_above():
     s = from_connections([c], step=30.0)
     assert s.azi_grid_deg[0] == pytest.approx(10.0)
     np.testing.assert_allclose(s.azi_grid_deg[1:], 90.0, atol=1e-6)
+
+
+@pytest.mark.parametrize("azi", [0.0, 90.0, 180.0, 215.0])
+@pytest.mark.parametrize("step", [None, 30.0])
+def test_a_planned_well_with_none_stated_has_that_of_its_build(azi, step):
+    a = np.radians(azi)
+    hold = Connector(pos1=[0.0, 0.0, 0.0], vec1=[0.0, 0.0, 1.0], md2=1500.0)
+    build = Connector(node1=hold.node_end, node2=Node(
+        pos=[900.0 * np.cos(a), 900.0 * np.sin(a), 2600.0]))
+    s = from_connections([hold, build], step=step)
+    assert (s.inc_rad[s.md <= 1500.0] == 0.0).all()
+    # an azimuth of 0 and one of 360 degrees are the same
+    np.testing.assert_allclose(
+        (s.azi_grid_deg - azi + 180.0) % 360.0, 180.0, atol=1e-6)
+    # one that is stated stands
+    top = Node(pos=[0.0, 0.0, 0.0], md=0.0, inc=0.0, azi=33.0)
+    hold = Connector(node1=top, node2=Node(pos=[0.0, 0.0, 1500.0]))
+    build = Connector(node1=hold.node_end, node2=Node(pos=build.node_end.pos_nev))
+    s = from_connections([hold, build], step=step)
+    np.testing.assert_allclose(s.azi_grid_deg[s.md <= 1500.0], 33.0)
+
+
+def test_the_size_of_a_planned_well_does_not_depend_on_its_heading():
+    size = []
+    for a in np.radians([0.0, 90.0, 180.0, 215.0]):
+        hold = Connector(pos1=[0.0, 0.0, 0.0], vec1=[0.0, 0.0, 1.0], md2=1500.0)
+        build = Connector(node1=hold.node_end, node2=Node(
+            pos=[900.0 * np.cos(a), 900.0 * np.sin(a), 2600.0]))
+        s = from_connections([hold, build], step=30.0,
+                             survey_header=_header("grid"), error_model="BLIND")
+        size.append(np.linalg.eigvalsh(s.cov_nev[-1])[-1])
+    np.testing.assert_allclose(size, size[0], rtol=1e-6)
+
+
+def test_a_curve_through_vertical_has_there_the_azimuth_above_it():
+    c = Connector(node1=Node(pos=[0.0, 0.0, 0.0], md=0.0, inc=6.0, azi=40.0),
+                  node2=Node(md=120.0, inc=6.0, azi=220.0), dls_design=3.0)
+    s = from_connections([c], step=30.0)
+    np.testing.assert_allclose(np.degrees(s.inc_rad), [6, 3, 0, 3, 6], atol=1e-6)
+    assert np.sin(s.inc_rad[2]) < 1e-12
+    want = [40.0, 40.0, 40.0, 220.0, 220.0]
+    np.testing.assert_allclose(s.azi_grid_deg, want, atol=1e-6)
 
 
 def test_a_vertical_point_takes_its_own_station_or_the_one_above():
