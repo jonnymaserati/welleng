@@ -234,7 +234,8 @@ def test_extend_to_tvd_lands_on_it(inc1, inc2, tvd, count):
 
 def test_extend_to_tvd_refuses_a_depth_the_well_does_not_reach():
     node = Node(pos=[0.0, 0.0, 3000.0], md=4000.0, inc=30.0, azi=135.0)
-    for tvd, inc in ((2900.0, None), (2900.0, 0.0), (5000.0, 90.0)):
+    # the last would be reached by a turn away from the inclination asked for
+    for tvd, inc in ((2900.0, None), (2900.0, 0.0), (5000.0, 90.0), (2940.0, 90.0)):
         with pytest.raises(ValueError, match="does not reach"):
             extend_to_tvd(tvd, node=node, target_inc=inc, dls=3.0)
 
