@@ -214,6 +214,25 @@ def test_toolface_from_vertical():
         assert np.degrees(s.toolface[1]) == pytest.approx(90.0)
 
 
+@pytest.mark.parametrize("inc, azi", [
+    ([0.0, 3.0, 6.0, 6.0, 6.0], [90.0, 90.0, 90.0, 120.0, 150.0]),
+    ([6.0, 3.0, 0.0, 0.0, 0.0], [90.0] * 5),
+    ([20.0, 25.0, 25.0, 22.0, 30.0], [350.0, 10.0, 10.0, 40.0, 40.0]),
+])
+def test_build_and_turn_rate_are_those_of_the_leg_into_the_station(inc, azi):
+    """Against the change of attitude over the last millimetre of the leg."""
+    md = np.array([0.0, 30.0, 60.0, 90.0, 120.0])
+    s = Survey(md=md, inc=inc, azi=azi, header=_header("grid"))
+    step = 1e-3
+    (i1, a1), (i2, a2) = s.inc_azi_at(md[1:] - step), s.inc_azi_at(md[1:] - 2 * step)
+    build = np.degrees(np.abs(i1 - i2)) / step * 30.0
+    turn = np.degrees(np.abs((a1 - a2 + np.pi) % (2 * np.pi) - np.pi)) / step * 30.0
+    np.testing.assert_allclose(s.build_rate[1:], build, atol=2e-3)
+    deviated = np.asarray(inc[1:]) > 0.0
+    assert np.isnan(s.turn_rate[1:][~deviated]).all()
+    np.testing.assert_allclose(s.turn_rate[1:][deviated], turn[deviated], atol=2e-3)
+
+
 @pytest.mark.parametrize("azi", [40.0, 90.0, 270.0])
 def test_sections_from_vertical_do_not_depend_on_the_stated_azimuth(azi):
     """The toolface of the exported turn points, signed as before."""

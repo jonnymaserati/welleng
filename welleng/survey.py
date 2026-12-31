@@ -957,9 +957,11 @@ class Survey(MinCurve):
         Toolface angles in radians at each station; from grid north where the
         station is vertical, as it has no high side.
     build_rate : ndarray of shape (n,)
-        Build rate (inclination change rate) per unit length.
+        Size of the build rate (inclination change), degrees per 30 m or
+        100 ft, at the end of the leg into each station.
     turn_rate : ndarray of shape (n,)
-        Turn rate (azimuth change rate) per unit length.
+        Size of the turn rate (azimuth change), in the same terms; ``nan``
+        where the station is vertical.
     curve_radius : ndarray of shape (n,)
         Radius of curvature at each station.
     radius : ndarray of shape (n,)
@@ -1713,12 +1715,19 @@ class Survey(MinCurve):
 
             self.toolface = np.concatenate((t1, np.array([t2[-1]])))
 
-            curvature_turn = curvature_dls * (
-                np.sin(self.toolface) / np.sin(self.inc_rad)
-            )
+            # the dogleg severity at a station is that of the leg into it, so
+            # it is split by the toolface at the end of that leg, not by the
+            # one the next leg leaves with
+            arriving = np.concatenate((t1[:1], t2))
+
+            curvature_turn = np.where(      # vertical hole has no turn rate
+                self.inc_rad == 0.0, np.nan,
+                curvature_dls * np.sin(arriving) / np.sin(self.inc_rad))
             self.turn_rate = self._curvature_to_rate(curvature_turn)
 
-            curvature_build = curvature_dls * np.cos(self.toolface)
+            # a leg that ends vertical arrives with all of it as inclination
+            curvature_build = curvature_dls * np.where(
+                self.inc_rad == 0.0, 1.0, np.cos(arriving))
             self.build_rate = self._curvature_to_rate(curvature_build)
 
         # calculate plane normals
