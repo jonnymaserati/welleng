@@ -2,13 +2,16 @@
 
 1. Against ISCWSA's own Rev 4 calculator (the MWD Error Model Example Spreadsheet,
    Revision 4), recalculated with each well of the set: core's default reproduces it
-   at every station. Where the two differ, the difference is pinned, so a change in
-   either direction fails.
+   at every station of every well but the sidetrack (10), whose difference is pinned,
+   so a change in either direction fails. The calculator keeps the azimuth stated at
+   a vertical station, as core does.
 2. Against the set's own listing (r4, 17 May 2017), whose covariances were
    generated with the first station's attitude error spanning the first leg and the
    surface position exact: ``first_station_allowance=True`` with ``tie_on=True``.
    Its azimuths are grid north (ED50 / UTM zone 31N), each well with the grid
-   convergence of its own slot, which the listing states to 0.01 deg.
+   convergence of its own slot, which the listing states to 0.01 deg. The listing
+   was generated with azimuth 0 at every vertical station, whatever azimuth it
+   states there, so these tests give core azimuth 0 there.
 
 The listing is tabulated to 4 decimal places and is not consistent with itself at the
 last digit (test below), so it is reproduced to its rounding plus a stated tolerance.
@@ -44,6 +47,13 @@ def _slot_convergence(name):
     return p.get_factors(lon, lat).meridian_convergence
 
 
+def _as_listed(w):
+    """The well with azimuth 0 at its vertical stations, as the listing's own
+    covariances were generated."""
+    azi = np.where(np.asarray(w["IncDeg"]) == 0.0, 0.0, w["AziDeg"])
+    return {**w, "AziDeg": azi.tolist()}
+
+
 def _survey(w, allowance=None, tie_on=None, convergence=0.0):
     h = dict(w["header"])
     h["convergence"] = np.deg2rad(convergence)
@@ -64,8 +74,7 @@ def _sigma_hla(s, n):
 def test_core_reproduces_the_iscwsa_rev4_calculator_on_the_set():
     # max |core - calculator| per well, in metres, over every station below MD 0
     # (the calculator reports 0 at the datum, core the datum's DRFR).
-    pinned = {"06 - well": 4.7155e-05, "07 - well": 1.8606e-04, "08 - well": 2.0780e-02,
-              "10 - well": 7.0271e-03, "11 - well": 3.2631e-02}
+    pinned = {"10 - well": 7.0271e-03}
     for name, w in SET.items():
         got = _sigma_hla(_survey(w), len(w["MD"]))
         d = np.abs(got - np.asarray(WORKBOOK[name]))[1:].max()
@@ -85,7 +94,7 @@ def test_the_option_reproduces_the_set_listing():
     pinned = {"10 - well": 3.9303e-03}
     for name, w in SET.items():
         allowance = "uncorrelated" if name == "10 - well" else True
-        s = _survey(w, allowance, True, _slot_convergence(name))
+        s = _survey(_as_listed(w), allowance, True, _slot_convergence(name))
         got = _sigma_hla(s, len(w["MD"]))
         want = np.array([w["sigmaH"], w["sigmaL"], w["sigmaA"]]).T
         d = np.abs(got - want).max()
@@ -96,7 +105,8 @@ def test_the_option_reproduces_the_set_listing():
 
 
 def test_the_option_reproduces_the_set_separation_factors():
-    S = {n: _survey(w, True, True, _slot_convergence(n)) for n, w in SET.items()}
+    S = {n: _survey(_as_listed(w), True, True, _slot_convergence(n))
+         for n, w in SET.items()}
     for n, s in S.items():
         s.radius = np.full(len(s.md), 0.4572 if n == "Reference well" else 0.3048)
     for name, s in S.items():
@@ -167,6 +177,7 @@ def test_slot_convergence_is_the_listings():
     w = SET["05 - well"]
     want = np.array(w["sigmaL"])
     for conv, d in ((0.0, 7.1990e-04), (_slot_convergence("05 - well"), 1.5e-4)):
-        got = _sigma_hla(_survey(w, True, True, conv), len(w["MD"]))[:, 1]
+        got = _sigma_hla(
+            _survey(_as_listed(w), True, True, conv), len(w["MD"]))[:, 1]
         e = np.abs(got - want).max()
         assert (abs(e - d) < 1e-6) if conv == 0.0 else e < d, (conv, e)

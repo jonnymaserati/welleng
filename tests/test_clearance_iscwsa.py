@@ -1,6 +1,7 @@
 import pytest
-from welleng.survey import Survey, make_survey_header, _interpolate_pos_nev
+from welleng.survey import Survey, make_survey_header
 from welleng.clearance import IscwsaClearance, MahalanobisClearance
+from clearance_bound import nothing_below
 import numpy as np
 import json
 
@@ -143,57 +144,17 @@ def test_mahalanobis_less_conservative_than_pedal(data=data):
         assert (mah < 1.0) == (well in hits), well
 
 
-def _resample_brute(survey, step):
-    """Resample a survey's position/covariance/radius to a fine MD step (test
-    helper for the independent brute-force reference)."""
-    md = np.asarray(survey.md, float)
-    cov = np.asarray(survey.cov_nev, float).reshape(-1, 3, 3)
-    rad = np.asarray(survey.radius, float).reshape(-1)
-    mdf = np.arange(md[0], md[-1] + step, step)  # grid-lint: ok oracle samples
-    # position by minimum curvature (matches MahalanobisClearance._at); cov/rad linear
-    P = np.empty((len(mdf), 3))
-    for r, q in enumerate(mdf):
-        i = int(np.clip(np.searchsorted(md, q, side="right") - 1, 0, len(md) - 2))
-        P[r] = _interpolate_pos_nev(survey, float(q - md[i]), i)
-    C = np.empty((len(mdf), 3, 3))
-    for a in range(3):
-        for b in range(3):
-            C[:, a, b] = np.interp(mdf, md, cov[:, a, b])
-    return P, C, np.interp(mdf, md, rad)
-
-
-def _brute_force_min_sf(reference, offset, step=1.0, k=3.5, Sm=0.3, sigma_pa=0.5):
-    """Exhaustive all-pairs minimum radii-adjusted Mahalanobis SF at a fine MD
-    step — the independent reference MahalanobisClearance must reproduce."""
-    Rp, Rc, Rr = _resample_brute(reference, step)
-    Op, Oc, Ro = _resample_brute(offset, step)
-    best = np.inf
-    for i in range(len(Rp)):
-        d = Op - Rp[i]
-        D = np.linalg.norm(d, axis=1)
-        S = Rc[i] + Oc + sigma_pa ** 2 * np.eye(3)
-        scale = np.divide(np.maximum(D - (Rr[i] + Ro + Sm), 0.0), D,
-                          out=np.zeros_like(D), where=D > 0)
-        dp = d * scale[:, None]
-        m = np.sqrt(np.einsum('oi,oij,oj->o', dp, np.linalg.inv(S), dp)) / k
-        best = min(best, float(np.min(m)))
-    return best
-
-
-def test_mahalanobis_matches_brute_force(data=data):
-    """MahalanobisClearance (broadphase + continuous narrowphase) agrees with an
-    exhaustive all-pairs reference sampled at 1 m to < 1e-3 — the optimisation
-    finds the TRUE minimum, not a station-sampling artefact. (The continuous
-    narrowphase can sit a fraction below the 1 m-discrete brute, because it
-    resolves the minimum *between* the 1 m samples; the two-sided bound catches
-    both that and any narrowphase regression.) Pins the paper's exactness claim."""
+def test_mahalanobis_minimum_is_proved(data=data):
+    """No pair of points on the two wells has a factor more than 1e-5 below the
+    one MahalanobisClearance reports (:func:`clearance_bound.nothing_below`),
+    and the proof fails for a value 1e-5 above it."""
     surveys = generate_surveys(data)
     reference = surveys["Reference well"]
     for well in ["01 - well", "03 - well", "05 - well", "07 - well", "11 - well"]:
         offset = surveys[well]
         got = float(np.nanmin(MahalanobisClearance(reference, offset).sf))
-        truth = _brute_force_min_sf(reference, offset, step=1.0)
-        assert abs(got - truth) < 2e-3, f"{well}: maha={got:.4f} brute={truth:.4f}"
+        assert nothing_below(reference, offset, got - 1e-5, 0.4572 + 0.3048), well
+        assert not nothing_below(reference, offset, got + 1e-5, 0.4572 + 0.3048), well
 
 
 def test_mahalanobis_equals_brooks_transform(data=data):
@@ -351,8 +312,10 @@ def test_minimize_sf_reports_the_value_it_minimised(data=data):
         local = set(argrelmin(sf)[0].tolist())
         local.update(i for i, k in ((0, 1), (n - 1, n - 2)) if sf[i] < sf[k])
         found = {}
+        approaches = plain._approaches()
         for j in range(n - 1):
-            for md, v in plain._leg_minima(j, whole_leg=bool({j, j + 1} & local)):
+            for md, v in plain._leg_minima(j, whole_leg=bool({j, j + 1} & local),
+                                           approaches=approaches[j]):
                 assert v < min(sf[j], sf[j + 1])
                 found[round(md, 6)] = v
         inserted = np.where(np.asarray(result.ref.interpolated, dtype=bool))[0]

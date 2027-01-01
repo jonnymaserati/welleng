@@ -17,6 +17,28 @@ _ALIASES = {
 }
 
 
+def source_keys(names):
+    """The error sources that ``names`` stand for, for matching two tool models.
+
+    Sources of one name are one source, in capitals or not: a COMPASS file
+    writes ``decg`` where the packaged models write ``DECG``.
+
+    Parameters
+    ----------
+    names : iterable of str
+        The term names of one tool model.
+
+    Returns
+    -------
+    dict
+        Each name's key, equal for names that differ only by capitals. A model
+        that itself holds two such names keeps them apart: each is its own key.
+    """
+    names = list(names)
+    folded = [str(n).casefold() for n in names]
+    return {n: f if folded.count(f) == 1 else n for n, f in zip(names, folded)}
+
+
 def propagation_mode(mode, term=None):
     """The propagation mode a tool model states, as one of ``PROPAGATION_MODES``.
 

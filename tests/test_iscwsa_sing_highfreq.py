@@ -154,8 +154,9 @@ def test_misalignment_damping_only_for_rev5(model, code, axis, damped):
     geometry×M (×0.5√2) for the damped Rev5 terms. Guards both the #203 bug
     (M missing from Rev5 e*) and its inverse (M wrongly added to Rev4)."""
     z4 = np.zeros(4)
-    reg = _err(np.arange(0, 31, 10.0), z4, z4, model)   # ΔMD=10 ⇒ M=1
-    hf = _err(np.arange(0, 16, 5.0), z4, z4, model)     # ΔMD=5  ⇒ M=√2
+    # ΔMD=10 ⇒ M=1; ΔMD=5 ⇒ M=√2
+    reg = _err(np.arange(0, 31, 10.0), z4, z4, model)  # grid-lint: ok survey stations
+    hf = _err(np.arange(0, 16, 5.0), z4, z4, model)  # grid-lint: ok survey stations
     es_reg = np.asarray(reg.errors.errors[code].e_NEV_star)[2, axis]
     es_hf = np.asarray(hf.errors.errors[code].e_NEV_star)[2, axis]
     ratio = es_hf / es_reg
@@ -169,7 +170,7 @@ def test_xym3e_xym4e_vertical_symmetry():
     """On a vertical, due-north well the singular weight functions are [M,0,0]
     (XYM3E) and [0,M,0] (XYM4E) per Rev5.13 §11.5, so XYM3E's NN covariance
     must equal XYM4E's EE covariance station-for-station."""
-    md = np.arange(0, 121, 30.0)
+    md = np.arange(0, 121, 30.0)  # grid-lint: ok survey stations
     err = _err(md, np.zeros_like(md), np.zeros_like(md), "ISCWSA MWD Rev5.11")
     nn = np.asarray(err.errors.errors["XYM3E"].cov_NEV)[:, 0, 0]
     ee = np.asarray(err.errors.errors["XYM4E"].cov_NEV)[:, 1, 1]
@@ -184,13 +185,13 @@ def test_all_sources_finite_on_singular_geometries(model, geometry):
     regression net for the whole weight-function table, not just the misalignment
     family."""
     if geometry == "vertical":
-        md = np.arange(0, 301, 30.0)
+        md = np.arange(0, 301, 30.0)  # grid-lint: ok survey stations
         inc = np.zeros_like(md)
     elif geometry == "highfreq_vertical":
-        md = np.arange(0, 51, 5.0)
+        md = np.arange(0, 51, 5.0)  # grid-lint: ok survey stations
         inc = np.zeros_like(md)
     else:  # near-horizontal: exercises 1/sin(inc) without an exact-90° cot blowup
-        md = np.arange(0, 301, 30.0)
+        md = np.arange(0, 301, 30.0)  # grid-lint: ok survey stations
         inc = np.full_like(md, 89.0)
         inc[0] = 0.0
     err = _err(md, inc, np.zeros_like(md), model)
@@ -225,7 +226,7 @@ def test_abxy_ti2_sing_structure(model):
     `!= 'rev4'` gate in tool_errors.py). ABXY-TI2 propagates SYSTEMATICally, so
     cov_k = (e*_k + Σ_{i<k} e_i)².
     """
-    md = np.arange(0, 151, 30.0)
+    md = np.arange(0, 151, 30.0)  # grid-lint: ok survey stations
     err = _err(md, np.zeros_like(md), np.zeros_like(md), model)
     src = err.errors.errors["ABXY-TI2S"]
     eN = np.asarray(src.e_NEV)[:, 0]
@@ -244,6 +245,7 @@ def test_abxy_ti2_sing_structure(model):
     exp_eE = np.zeros_like(md)
     exp_esE = np.zeros_like(md)
     exp_eE[1:-1] = c * (md[2:] - md[:-2]) / 2
+    exp_eE[-1] = c * (md[-1] - md[-2]) / 2         # no leg below the last
     exp_esE[1:] = c * (md[1:] - md[:-1]) / 2       # the last station's too
     if not rev4:                                   # first-station overrides
         exp_eE[1] = c * (md[2] + md[1] - 2 * md[0]) / 2

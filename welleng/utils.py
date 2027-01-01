@@ -280,6 +280,18 @@ def _sin_cos_roots(a, b, c, alpha):
     return out
 
 
+#: horizontal part of a unit direction below which it is vertical: rounding of
+#: an arc that ends vertical, not an inclination
+VERTICAL_TOL = 1e-12
+
+
+def _wrap_azi(azi):
+    """Azimuth(s) in radians, in ``[0, 2*pi)``. ``%`` alone returns ``2*pi``
+    for an azimuth a rounding error below north."""
+    azi = np.mod(azi, 2.0 * np.pi)
+    return np.where(azi >= 2.0 * np.pi, 0.0, azi)
+
+
 class MinCurve:
     """Minimum-curvature geometry of a survey in local coordinates."""
 
@@ -506,13 +518,29 @@ class MinCurve:
         if angles:
             # inc/azi only for the angles=True return -- one get_angles on the
             # query tangent, not a per-position round-trip.
-            ang = get_angles(_arc_tangent(v1, v2, *g))
+            tangent = _arc_tangent(v1, v2, *g)
+            ang = get_angles(tangent)
             inc_i = np.where(in_range, ang[:, 0], np.nan)
-            azi_i = np.where(in_range, ang[:, 1], np.nan)
+            azi_i = np.where(
+                in_range,
+                self._stated_when_vertical(tangent, ang[:, 1], idx, x), np.nan)
             if scalar:
                 return pos[0], float(inc_i[0]), float(azi_i[0])
             return pos, inc_i, azi_i
         return pos[0] if scalar else pos
+
+    def _stated_when_vertical(self, tangent, azi, idx, x):
+        """``azi`` with the stated azimuth where ``tangent`` is vertical.
+
+        A vertical direction holds no azimuth. The point takes the one stated
+        at the station it is on, or at the station above it on the leg.
+        """
+        vertical = np.hypot(tangent[:, 0], tangent[:, 1]) < VERTICAL_TOL
+        if not vertical.any():
+            return azi
+        at = np.where(x >= self.delta_md[idx + 1], idx + 1, idx)
+        stated = _wrap_azi(np.asarray(self.azi, dtype=float)[at])
+        return np.where(vertical, stated, azi)
 
     def leg_frames(self):
         """Each leg's frame, ``(v1, u, curved)``, arrays over the legs.
@@ -548,7 +576,11 @@ class MinCurve:
             e, n, v = math.cos(phi) * v1[i] + math.sin(phi) * u[i]
         else:
             e, n, v = v1[i]
-        inc = math.atan2(math.hypot(e, n), v)
+        lateral = math.hypot(e, n)
+        inc = math.atan2(lateral, v)
+        if lateral < VERTICAL_TOL:      # as _stated_when_vertical
+            at = i + 1 if x >= self.delta_md[i + 1] else i
+            return inc, float(_wrap_azi(self.azi[at]))
         azi = math.atan2(e, n) % (2.0 * math.pi)
         return inc, azi
 
@@ -570,7 +602,9 @@ class MinCurve:
         -------
         (inc, azi) : arrays of radians, or floats for scalar ``md``.
             Azimuth is in ``[0, 2*pi)``. ``md`` outside the survey range
-            yields ``nan`` rather than the nearest station's attitude.
+            yields ``nan`` rather than the nearest station's attitude. In
+            vertical hole the azimuth is the one stated at the station, or at
+            the station above.
         """
         scalar = np.ndim(md) == 0
         q = np.atleast_1d(np.asarray(md, dtype=float))
@@ -580,9 +614,13 @@ class MinCurve:
         x = q - mds[idx]
         v1, v2 = self._tangents[idx], self._tangents[idx + 1]
         g = _arc_geometry(v1, v2, self.dogleg[idx + 1], self.delta_md[idx + 1], x)
-        ang = get_angles(_arc_tangent(v1, v2, *g))
+        tangent = _arc_tangent(v1, v2, *g)
+        ang = get_angles(tangent)
         inc = np.where(in_range, ang[:, 0], np.nan)
-        azi = np.where(in_range, np.mod(ang[:, 1], 2.0 * np.pi), np.nan)
+        azi = np.where(
+            in_range,
+            self._stated_when_vertical(
+                tangent, np.mod(ang[:, 1], 2.0 * np.pi), idx, x), np.nan)
         if scalar:
             return float(inc[0]), float(azi[0])
         return inc, azi

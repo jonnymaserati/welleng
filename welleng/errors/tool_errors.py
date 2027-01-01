@@ -609,7 +609,6 @@ class ToolError:
         # sum them here exactly as for NEV. This is the natural space for
         # combining two surveys of the same well (fuse the angles, then
         # propagate), and the pre-propagation intermediate of C_nev = V C_dia V^T.
-        # See projects/specs/2026-08-26_dia_space_survey_fusion.md.
         self.cov_DIAs = np.zeros(shape)
         self.cov_DIAs_random = np.zeros(shape)
         self.cov_DIAs_systematic = np.zeros(shape)
@@ -675,7 +674,9 @@ class ToolError:
             inc=np.full(3, survey.inc_rad[0]),
             azi=np.full(
                 3, _azi_on_reference(survey, survey.header.azi_reference)[0]),
-            deg=False, header=header, error_model=model,
+            deg=False, header=header,
+            # by name the registry's short name, not the key of its file
+            error_model=model if isinstance(model, dict) else self.e.error_model,
         )
         cov = np.zeros((3, 3))
         depth = aux.err._to_position_frame(aux.err.drdp[1, 0:3])
@@ -792,7 +793,23 @@ class ToolError:
             "tmd": md - float(
                 getattr(survey.header, "_tmd_datum", 0.0) or 0.0
             ),
-            "dmd": md - _prev(md),
+            # Depth below the run's tie-on: the survey's first station, or
+            # what a composition states for each run. The sideways sigma
+            # COMPASS stored for a gyro run (Volve, abs(dmd-dinit)) is met
+            # within 0.15 %; with the course from the station above it was
+            # 0.8 % low.
+            "dmd": np.maximum(md - np.asarray(
+                getattr(survey.header, "_tie_md", md[0]), dtype=float), 0.0),
+            # The station's course, in FEET (Codling, XCL Technical Supplement,
+            # p. 3: "tort*smd" with tort 0.00018 rad/ft), and the changes from
+            # the station above, the azimuth's the short way round and 0 where
+            # either station is vertical.
+            "smd": (md - _prev(md)) / 0.3048,
+            "din": inc - _prev(inc),
+            "daz": np.where(
+                (inc == 0.0) | (_prev(inc) == 0.0), 0.0,
+                (azt - _prev(azt) + np.pi) % (2.0 * np.pi) - np.pi),
+            "dtr": np.pi / 180.0,
             "tvd": bindings["TVD"],
             "gtot": bindings["Gfield"], "mtot": bindings["BField"],
             "dip": bindings["Dip"], "lat": bindings["Latitude"],
@@ -1486,16 +1503,7 @@ class ToolError:
         contribution is taken directly from the JSON ``*_singularity`` weights
         (``VertWftFn = [north, east, vertical]``) using the ISCWSA Rev5.13
         Sec 11.5 singular vectors (mirrors the hand-coded ABXY-TI2/XYM3E SING
-        branch):
-
-            interior k : e_k  = sigma * (D_{k+1}-D_{k-1})/2 * VertWftFn  (eq 20)
-                         e*_k = sigma * (D_k    -D_{k-1})/2 * VertWftFn  (eq 21)
-            station 1  : e_1  = sigma * (D_2+D_1-2 D_0)/2   * VertWftFn  (eq 33)
-                         e*_1 = sigma * (D_1-D_0)           * VertWftFn  (eq 34)
-
-        Station 0 is the tie-on (always zero). The eq 34 full-interval star
-        (vs the halved interior eq 21) is the Rev5 behaviour; Rev4 keeps it
-        halved, matching the ``drk_dInc`` first-station gate.
+        branch) (:func:`_with_vertical_weights`).
         """
         survey = self.e.survey
         n = len(survey.md)
@@ -1540,6 +1548,8 @@ class ToolError:
                 np.asarray(val, dtype=float), (n,)
             ).astype(float)
 
+        # The vectors of ``_e_NEV`` are on true north, so ``Az`` is too here.
+        bindings = {**bindings, "Az": bindings["AzT"]}
         # Position-space weight, already carrying the source magnitude `sigma`.
         vw = np.column_stack([
             _vw("north_singularity"),
@@ -1547,31 +1557,7 @@ class ToolError:
             _vw("vertical_singularity"),
         ]) * sigma
 
-        md = np.asarray(survey.md, dtype=float)
-        double_delta = np.zeros(n)   # D_{k+1} - D_{k-1}
-        delta = np.zeros(n)          # D_k     - D_{k-1}
-        double_delta[1:-1] = md[2:] - md[:-2]
-        delta[1:-1] = md[1:-1] - md[:-2]
-
-        e_sing = 0.5 * double_delta[:, None] * vw      # eq 20
-        estar_sing = 0.5 * delta[:, None] * vw         # eq 21
-
-        # First surveyed station (index 1; index 0 is the tie-on -> zero).
-        if n >= 3 and 1 in sing:
-            e_sing[1] = ((md[2] + md[1] - 2 * md[0]) / 2) * vw[1]   # eq 33
-            if self.e.error_model.lower().split()[-1] == 'rev4':
-                estar_sing[1] = ((md[1] - md[0]) / 2) * vw[1]
-            else:
-                estar_sing[1] = (md[1] - md[0]) * vw[1]            # eq 34
-
-        # A singular weight may be inf where MD==MDPrev (station 0 padding);
-        # 0*inf -> nan there. Sanitise; station 0 is the tie-on (zero anyway).
-        e_sing = np.nan_to_num(e_sing, nan=0.0, posinf=0.0, neginf=0.0)
-        estar_sing = np.nan_to_num(estar_sing, nan=0.0, posinf=0.0, neginf=0.0)
-
-        e_NEV[sing] = e_sing[sing]
-        e_NEV_star[sing] = estar_sing[sing]
-        return e_NEV, e_NEV_star
+        return _with_vertical_weights(self.e, e_DIA, vw, sing)
 
     def _initiate_func_dict(self):
         """Map weight-function name -> implementation.
@@ -1760,20 +1746,42 @@ def ABXY_TI1(
     return error._generate_error(code, e_DIA, propagation, NEV)
 
 
-def _singular_first_station(error, default=None):
-    """Whether a vertical-hole (singular) term gives station 1 the whole first leg.
+def _cone_weights(error):
+    """``(-sin A, cos A, 0)`` per station: the vertical-hole weights of
+    ABXY-TI2 and ABIXY-TI2 (over G) and CNA, on true north as the vectors of
+    ``error._e_NEV`` are (ISCWSA Definition Rev 5.13 Sec 11.5)."""
+    azi = np.asarray(error.survey.azi_true_rad, dtype=float)
+    return np.column_stack([-sin(azi), cos(azi), np.zeros_like(azi)])
 
-    The header's ``first_station_allowance`` where set, else ``default``, else
-    the ISCWSA workbooks' rule: Rev 5 and later, not Rev 4.
+
+def _with_vertical_weights(error, e_DIA, weight, sing):
+    """``e_NEV`` and ``e_NEV_star`` of a term, taken at the stations ``sing``
+    from its vertical-hole weights instead of its inclination and azimuth ones.
+
+    ``weight`` is ``[north, east, vertical]`` times the term's magnitude, one
+    row for all stations or one each (ISCWSA Definition Rev 5.13 Sec 11.5; its
+    ``VertWftFn``). With D the measured depth (Sec 4.6, 4.7.1.1):
+
+        station k : e_k  = (D_{k+1} - D_{k-1}) / 2 * weight        (eq 20)
+                    e*_k = (D_k - D_{k-1}) / 2 * weight            (eq 21)
+        station 1 : e_1  = (D_2 + D_1 - 2 D_0) / 2 * weight        (eq 33)
+                    e*_1 = (D_1 - D_0) * weight                    (eq 34)
+
+    Equations 33 and 34, the slot allowance, apply where
+    ``ErrorModel._first_station_allowance`` says so, as for every other term.
+    Station 0 is the tie-on: zero.
     """
-    override = getattr(error.survey.header, 'first_station_allowance', None)
-    if override == "uncorrelated":
-        return False
-    if override is not None:
-        return bool(override)
-    if default is not None:
-        return default
-    return error.error_model.lower().split(' ')[-1] != 'rev4'
+    md = np.asarray(error.survey.md, dtype=float)
+    above = np.diff(md, prepend=md[0])      # the leg into each station
+    below = np.append(above[1:], 0.0)       # and the leg out of it
+    if error._first_station_allowance and len(md) > 1:
+        above[1] *= 2.0
+    # a course-length weight may be inf at station 0, which is zero
+    vectors = np.where(np.arange(len(md))[:, None] == 0, 0.0, weight)
+    out = error._e_NEV(e_DIA), error._e_NEV_star(e_DIA)
+    for e, course in zip(out, (above + below, above)):
+        e[sing] = (0.5 * course[:, None] * vectors)[sing]
+    return out
 
 
 def ABIXY_TI2(
@@ -1807,67 +1815,8 @@ def ABIXY_TI2(
     if len(sing[0]) < 1:
         return error._generate_error(code, e_DIA, propagation, NEV)
     else:
-        e_NEV = error._e_NEV(e_DIA)
-        n = np.array(
-            0.5 * error.drdp_sing['double_delta_md']
-            * -sin(error.drdp_sing['azi2']) * mag
-        ) / error.survey.header.G
-        e = np.array(
-            0.5 * error.drdp_sing['double_delta_md']
-                * cos(error.drdp_sing['azi2']) * mag
-            ) / error.survey.header.G
-        v = np.zeros_like(n)
-        e_NEV_sing = np.vstack(
-            (
-                np.zeros((1, 3)),
-                np.stack((n, e, v), axis=-1),
-                np.zeros((1, 3))
-            )
-        )
-
-        e_NEV_sing[1, 1] = (
-            (
-                error.survey.md[2]
-                + error.survey.md[1]
-                - 2 * error.survey.md[0]
-            ) / 2
-            * mag * cos(error.survey.azi_true_rad[1])
-            / error.survey.header.G
-        )
-        e_NEV[sing] = e_NEV_sing[sing]
-
-        e_NEV_star = error._e_NEV_star(e_DIA)
-        n = np.array(
-            0.5 * error.drdp_sing['delta_md']
-                * -sin(error.drdp_sing['azi2']) * mag
-            ) / error.survey.header.G
-        e = np.array(
-            0.5 * error.drdp_sing['delta_md']
-                * cos(error.drdp_sing['azi2']) * mag
-            ) / error.survey.header.G
-        v = np.zeros_like(n)
-        e_NEV_star_sing = np.vstack(
-            (
-                np.zeros((1, 3)),
-                np.stack((n, e, v), axis=-1),
-                np.zeros((1, 3))
-            )
-        )
-
-        e_NEV_star_sing[1, 1] = (
-            (error.survey.md[1] - error.survey.md[0])
-            * mag
-            * (
-                cos(error.survey.azi_true_rad[1])
-                / error.survey.header.G
-            )
-        )
-        # the last station's own term is the leg into it, as at every other
-        # station; the padding row above left it zero
-        d_last = error.survey.md[-1] - error.survey.md[-2]
-        azi = error.survey_rad[-1, 2]
-        e_NEV_star_sing[-1] = np.array([-sin(azi), cos(azi), 0.0]) * 0.5 * d_last * mag / error.survey.header.G
-        e_NEV_star[sing] = e_NEV_star_sing[sing]
+        e_NEV, e_NEV_star = _with_vertical_weights(
+            error, e_DIA, _cone_weights(error) * mag / error.survey.header.G, sing)
 
         return error._generate_error(
             code, e_DIA, propagation, NEV, e_NEV, e_NEV_star
@@ -1898,67 +1847,8 @@ def ABXY_TI2(
     if len(sing[0]) < 1:
         return error._generate_error(code, e_DIA, propagation, NEV)
     else:
-        e_NEV = error._e_NEV(e_DIA)
-        n = np.array(
-            0.5 * error.drdp_sing['double_delta_md']
-            * -sin(error.drdp_sing['azi2']) * mag
-        ) / error.survey.header.G
-        e = np.array(
-            0.5 * error.drdp_sing['double_delta_md']
-                * cos(error.drdp_sing['azi2']) * mag
-            ) / error.survey.header.G
-        v = np.zeros_like(n)
-        e_NEV_sing = np.vstack(
-            (
-                np.zeros((1, 3)),
-                np.stack((n, e, v), axis=-1),
-                np.zeros((1, 3))
-            )
-        )
-        if _singular_first_station(error):
-            e_NEV_sing[1, 1] = (
-                (
-                    error.survey.md[2]
-                    + error.survey.md[1]
-                    - 2 * error.survey.md[0]
-                ) / 2
-                * mag * cos(error.survey.azi_true_rad[1])
-                / error.survey.header.G
-            )
-        e_NEV[sing] = e_NEV_sing[sing]
-
-        e_NEV_star = error._e_NEV_star(e_DIA)
-        n = np.array(
-            0.5 * error.drdp_sing['delta_md']
-                * -sin(error.drdp_sing['azi2']) * mag
-            ) / error.survey.header.G
-        e = np.array(
-            0.5 * error.drdp_sing['delta_md']
-                * cos(error.drdp_sing['azi2']) * mag
-            ) / error.survey.header.G
-        v = np.zeros_like(n)
-        e_NEV_star_sing = np.vstack(
-            (
-                np.zeros((1, 3)),
-                np.stack((n, e, v), axis=-1),
-                np.zeros((1, 3))
-            )
-        )
-        if _singular_first_station(error):
-            e_NEV_star_sing[1, 1] = (
-                (error.survey.md[1] - error.survey.md[0])
-                * mag
-                * (
-                    cos(error.survey.azi_true_rad[1])
-                    / error.survey.header.G
-                )
-            )
-        # the last station's own term is the leg into it, as at every other
-        # station; the padding row above left it zero
-        d_last = error.survey.md[-1] - error.survey.md[-2]
-        azi = error.survey_rad[-1, 2]
-        e_NEV_star_sing[-1] = np.array([-sin(azi), cos(azi), 0.0]) * 0.5 * d_last * mag / error.survey.header.G
-        e_NEV_star[sing] = e_NEV_star_sing[sing]
+        e_NEV, e_NEV_star = _with_vertical_weights(
+            error, e_DIA, _cone_weights(error) * mag / error.survey.header.G, sing)
 
         return error._generate_error(
             code, e_DIA, propagation, NEV, e_NEV, e_NEV_star
@@ -2182,61 +2072,12 @@ def CNA(
     if len(sing[0]) < 1:
         return error._generate_error(code, e_DIA, propagation, NEV)
     else:
-        # these vectors are on true north, as those from _e_NEV are
-        azi = np.asarray(error.survey.azi_true_rad, dtype=float)
-        e_NEV = error._e_NEV(e_DIA)
-        n = (
-            np.array(0.5 * error.drdp_sing['double_delta_md'])
-            * -sin(azi[1: -1])
-            * mag
-        )
-        e = (
-            np.array(0.5 * error.drdp_sing['double_delta_md'])
-            * cos(azi[1: -1])
-            * mag
-        )
-        v = np.zeros_like(n)
-        e_NEV_sing = np.vstack(
-            (
-                np.zeros((1, 3)),
-                np.stack((n, e, v), axis=-1),
-                np.zeros((1, 3))
-            )
-        )
-        e_NEV[sing] = e_NEV_sing[sing]
-
-        e_NEV_star = error._e_NEV_star(e_DIA)
-        n = (
-            np.array(0.5 * error.drdp_sing['delta_md'])
-            * -sin(azi[1: -1])
-            * mag
-        )
-        e = (
-            np.array(0.5 * error.drdp_sing['delta_md'])
-            * cos(azi[1: -1])
-            * mag
-        )
-        e_NEV_star_sing = np.vstack(
-            (
-                np.zeros((1, 3)),
-                np.stack((n, e, v), axis=-1),
-                np.zeros((1, 3))
-            )
-        )
-        # the last station's own term is the leg into it, as at every other
-        # station; the padding row above left it zero
-        d_last = error.survey.md[-1] - error.survey.md[-2]
-        e_NEV_star_sing[-1] = (
-            np.array([-sin(azi[-1]), cos(azi[-1]), 0.0]) * 0.5 * d_last * mag)
-        e_NEV_star[sing] = e_NEV_star_sing[sing]
+        e_NEV, e_NEV_star = _with_vertical_weights(
+            error, e_DIA, _cone_weights(error) * mag, sing)
 
         return error._generate_error(
             code, e_DIA, propagation, NEV, e_NEV, e_NEV_star
         )
-
-    # result = error._generate_error(code, e_DIA, propagation, NEV)
-
-    # return result
 
 
 def CNI(
@@ -2640,43 +2481,8 @@ def XYM3(
     if len(sing[0]) < 1:
         return error._generate_error(code, e_DIA, propagation, NEV)
     else:
-        e_NEV = error._e_NEV(e_DIA)
-        n = np.array(0.5 * error.drdp_sing['double_delta_md'] * mag)
-        e = np.zeros(len(error.drdp_sing['double_delta_md']))
-        v = np.zeros_like(n)
-        e_NEV_sing = np.vstack(
-            (
-                np.zeros((1, 3)),
-                np.stack((n, e, v), axis=-1),
-                np.zeros((1, 3))
-            )
-        )
-        if _singular_first_station(error, default=False):
-            # station 1 takes the whole first leg (ISCWSA §4.7.1.1)
-            e_NEV_sing[1, 0] = (
-                (error.survey.md[2] + error.survey.md[1] - 2 * error.survey.md[0])
-                / 2 * mag
-            )
-        e_NEV[sing] = e_NEV_sing[sing]
-
-        e_NEV_star = error._e_NEV_star(e_DIA)
-        n = np.array(0.5 * error.drdp_sing['delta_md'] * mag)
-        e = np.zeros(len(error.drdp_sing['delta_md']))
-        v = np.zeros_like(n)
-        e_NEV_star_sing = np.vstack(
-            (
-                np.zeros((1, 3)),
-                np.stack((n, e, v), axis=-1),
-                np.zeros((1, 3))
-            )
-        )
-        # the last station's own term is the leg into it, as at every other
-        # station; the padding row above left it zero
-        d_last = error.survey.md[-1] - error.survey.md[-2]
-        e_NEV_star_sing[-1] = np.array([0.5 * d_last * mag, 0.0, 0.0])
-        if _singular_first_station(error, default=False):
-            e_NEV_star_sing[1, 0] = (error.survey.md[1] - error.survey.md[0]) * mag
-        e_NEV_star[sing] = e_NEV_star_sing[sing]
+        e_NEV, e_NEV_star = _with_vertical_weights(
+            error, e_DIA, mag * np.array([1.0, 0.0, 0.0]), sing)
 
         return error._generate_error(
             code, e_DIA, propagation, NEV, e_NEV, e_NEV_star
@@ -2721,21 +2527,12 @@ def XYM3E(code, error, mag=0.00524, propagation='random', NEV=True, **kwargs):
     if len(sing[0]) < 1:
         return error._generate_error(code, e_DIA, propagation, NEV)
     else:
-        e_NEV = error._e_NEV(e_DIA)
-        e_NEV_sing = np.zeros_like(e_NEV)
-        e_NEV_sing[:, 0] = e_NEV[:, 0]
-        e_NEV[sing] = e_NEV_sing[sing]
-
-        e_NEV_star = error._e_NEV_star(e_DIA)
-        e_NEV_star_sing = np.zeros_like(e_NEV_star)
-        e_NEV_star_sing[:, 0] = e_NEV_star[:, 0]
-        e_NEV_star[sing] = e_NEV_star_sing[sing]
+        e_NEV, e_NEV_star = _with_vertical_weights(
+            error, e_DIA, np.outer(coeff * mag, [1.0, 0.0, 0.0]), sing)
 
         return error._generate_error(
             code, e_DIA, propagation, NEV, e_NEV, e_NEV_star
         )
-
-    return error._generate_error(code, e_DIA, propagation, NEV)
 
 
 def XYM4(
@@ -2763,43 +2560,8 @@ def XYM4(
     if len(sing[0]) < 1:
         return error._generate_error(code, e_DIA, propagation, NEV)
     else:
-        e_NEV = error._e_NEV(e_DIA)
-        n = np.zeros(len(error.drdp_sing['double_delta_md']))
-        e = np.array(0.5 * error.drdp_sing['double_delta_md'] * mag)
-        v = np.zeros_like(n)
-        e_NEV_sing = np.vstack(
-            (
-                np.zeros((1, 3)),
-                np.stack((n, e, v), axis=-1),
-                np.zeros((1, 3))
-            )
-        )
-        if _singular_first_station(error, default=False):
-            # station 1 takes the whole first leg (ISCWSA §4.7.1.1)
-            e_NEV_sing[1, 1] = (
-                (error.survey.md[2] + error.survey.md[1] - 2 * error.survey.md[0])
-                / 2 * mag
-            )
-        e_NEV[sing] = e_NEV_sing[sing]
-
-        e_NEV_star = error._e_NEV_star(e_DIA)
-        n = np.zeros(len(error.drdp_sing['delta_md']))
-        e = np.array(0.5 * error.drdp_sing['delta_md'] * mag)
-        v = np.zeros_like(n)
-        e_NEV_star_sing = np.vstack(
-            (
-                np.zeros((1, 3)),
-                np.stack((n, e, v), axis=-1),
-                np.zeros((1, 3))
-            )
-        )
-        # the last station's own term is the leg into it, as at every other
-        # station; the padding row above left it zero
-        d_last = error.survey.md[-1] - error.survey.md[-2]
-        e_NEV_star_sing[-1] = np.array([0.0, 0.5 * d_last * mag, 0.0])
-        if _singular_first_station(error, default=False):
-            e_NEV_star_sing[1, 1] = (error.survey.md[1] - error.survey.md[0]) * mag
-        e_NEV_star[sing] = e_NEV_star_sing[sing]
+        e_NEV, e_NEV_star = _with_vertical_weights(
+            error, e_DIA, mag * np.array([0.0, 1.0, 0.0]), sing)
 
         return error._generate_error(
             code, e_DIA, propagation, NEV, e_NEV, e_NEV_star
@@ -2843,20 +2605,8 @@ def XYM4E(code, error, mag=0.00524, propagation='random', NEV=True, **kwargs):
     if len(sing[0]) < 1:
         return error._generate_error(code, e_DIA, propagation, NEV)
     else:
-        # this is a bit of a cop out way of handling these exceptions, but it's
-        # simple and it works...
-        xym3e = XYM3E(
-            code, error, mag=mag, propagation=propagation, NEV=NEV
-        )
-        e_NEV = error._e_NEV(e_DIA)
-        e_NEV_sing = np.zeros_like(e_NEV)
-        e_NEV_sing[:, 1] = xym3e.e_NEV[:, 0]
-        e_NEV[sing] = e_NEV_sing[sing]
-
-        e_NEV_star = error._e_NEV_star(e_DIA)
-        e_NEV_star_sing = np.zeros_like(e_NEV_star)
-        e_NEV_star_sing[:, 1] = xym3e.e_NEV_star[:, 0]
-        e_NEV_star[sing] = e_NEV_star_sing[sing]
+        e_NEV, e_NEV_star = _with_vertical_weights(
+            error, e_DIA, np.outer(coeff * mag, [0.0, 1.0, 0.0]), sing)
 
         return error._generate_error(
             code, e_DIA, propagation, NEV, e_NEV, e_NEV_star
@@ -3100,58 +2850,8 @@ def XYM3L(code, error, mag=0.0167, propagation='random', NEV=True, **kwargs):
     if len(sing[0]) < 1:
         return error._generate_error(code, e_DIA, propagation, NEV)
     else:
-        e_NEV = error._e_NEV(e_DIA)
-        e_NEV_sing = np.zeros_like(e_NEV)
-        e_NEV_sing[1:-1, 0] = (
-            coeff[:-1]
-            * (
-                error.survey.md[2:]
-                - error.survey.md[:-2]
-            ) / 2
-            * mag
-        )
-        # coeff is per interval (len N-1): station 1's interval is coeff[0].
-        e_NEV_sing[1, 0] = (
-            coeff[0]
-            * (
-                error.survey.md[2] + error.survey.md[1]
-                - 2 * error.survey.md[0]
-            ) / 2
-            * mag
-        )
-        e_NEV_sing[-1, 0] = (
-            coeff[-1]
-            * (
-                error.survey.md[-1]
-                - error.survey.md[-2]
-            ) / 2
-            * mag
-        )
-
-        e_NEV[sing] = e_NEV_sing[sing]
-
-        e_NEV_star = error._e_NEV_star(e_DIA)
-        e_NEV_star_sing = np.zeros_like(e_NEV)
-        # Rev 5.13 eq (21): e* carries VertWftFn, which includes the damping M
-        # (coeff). coeff (len N-1) aligns elementwise with md[1:]-md[:-1].
-        e_NEV_star_sing[1:, 0] = (
-            coeff
-            * (
-                error.survey.md[1:]
-                - error.survey.md[:-1]
-            ) / 2
-            * mag
-        )
-        # Rev 5.11 "funny stuff": at SING station 1 the workbook uses the full
-        # first interval, not the halved value (see ABXY precedent at line ~409).
-        # Rev 5.13 eq (34): M (coeff[0]) applies here too.
-        e_NEV_star_sing[1, 0] = (
-            coeff[0]
-            * (error.survey.md[1] - error.survey.md[0])
-            * mag
-        )
-
-        e_NEV_star[sing] = e_NEV_star_sing[sing]
+        e_NEV, e_NEV_star = _with_vertical_weights(
+            error, e_DIA, np.outer(np.r_[1.0, coeff] * mag, [1.0, 0.0, 0.0]), sing)
 
         return error._generate_error(
             code, e_DIA, propagation, NEV, e_NEV, e_NEV_star
@@ -3192,59 +2892,11 @@ def XYM4L(code, error, mag=0.0167, propagation='random', NEV=True, **kwargs):
     if len(sing[0]) < 1:
         return error._generate_error(code, e_DIA, propagation, NEV)
     else:
-        e_NEV = error._e_NEV(e_DIA)
-        e_NEV_sing = np.zeros_like(e_NEV)
-        e_NEV_sing[1:-1, 1] = (
-            coeff[1:-1]
-            * (
-                error.survey.md[2:]
-                - error.survey.md[:-2]
-            ) / 2
-            * mag
-        )
-        e_NEV_sing[1, 1] = (
-            coeff[1]
-            * (
-                error.survey.md[2] + error.survey.md[1]
-                - 2 * error.survey.md[0]
-            ) / 2
-            * mag
-        )
-        e_NEV_sing[-1, 1] = (
-            coeff[-1]
-            * (
-                error.survey.md[-1]
-                - error.survey.md[-2]
-            ) / 2
-            * mag
-        )
-
-        e_NEV[sing] = e_NEV_sing[sing]
-
-        e_NEV_star = error._e_NEV_star(e_DIA)
-        e_NEV_star_sing = np.zeros_like(e_NEV)
-        # Rev 5.13 eq (21): e* carries VertWftFn including damping M (coeff).
-        # XYM4L coeff is len N (coeff[0]=1); coeff[1:] aligns with md[1:]-md[:-1].
-        e_NEV_star_sing[1:, 1] = (
-            coeff[1:]
-            * (
-                error.survey.md[1:]
-                - error.survey.md[:-1]
-            ) / 2
-            * mag
-        )
-        # Rev 5.13 eq (34): full first interval, with M (coeff[1]).
-        e_NEV_star_sing[1, 1] = (
-            coeff[1]
-            * (
-                error.survey.md[1]
-                - error.survey.md[0]
-            )
-            * mag
-        )
-
-        e_NEV_star[sing] = e_NEV_star_sing[sing]
+        e_NEV, e_NEV_star = _with_vertical_weights(
+            error, e_DIA, np.outer(coeff * mag, [0.0, 1.0, 0.0]), sing)
 
         return error._generate_error(
             code, e_DIA, propagation, NEV, e_NEV, e_NEV_star
         )
+
+

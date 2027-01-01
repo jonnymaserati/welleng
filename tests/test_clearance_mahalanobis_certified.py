@@ -1,25 +1,19 @@
 """
-MahalanobisClearance.min_sf against a certified minimum on the ISCWSA standard
-clearance set (Rev 5.11 error model; k = 3.5, sigma_pa = 0.5 m, Sm = 0.3 m;
-radii 0.4572 m reference, 0.3048 m offset).
+MahalanobisClearance.min_sf on the ISCWSA standard clearance set (Rev 5.11 error
+model; k = 3.5, sigma_pa = 0.5 m, Sm = 0.3 m; radii 0.4572 m reference, 0.3048 m
+offset), shown to be the minimum by branch and bound.
 
-Reference: an independent branch-and-bound minimisation of the same separation
-factor over the arcs and survey stations of both wells, which returns an
-attained value and a certified lower bound on the minimum, stopping when no
-region can improve on the attained value by more than 1e-6. Tolerance: the
-minimum reported here lies between the lower bound and the attained value plus
-1e-6. Scenario 10 is taken from surface (no kick-off depth); its minimum is 0
-on the shared trunk.
-
-Scenario 04's minimum sits exactly on a reference station (1860 m), on a kink
-of the separation-factor surface; a search spanning the kink stalls 1.6e-5
-above it.
+The separation factor is attained, so the reported value cannot be too low. That
+it is not too high is shown here without the search under test: ``clearance_bound``
+proves that no pair of points has a factor below ``value - TOL``.
+Scenario 10 is taken from surface (no kick-off depth); its minimum
+is 0 on the shared trunk, as is that of 09, where the holes overlap.
 """
 import json
 import warnings
 
-import numpy as np
 import pytest
+from clearance_bound import nothing_below
 
 from welleng.clearance import MahalanobisClearance
 from welleng.survey import Survey, SurveyHeader
@@ -30,22 +24,15 @@ with open("tests/test_data/clearance_iscwsa_well_data.json") as f:
 HEADER = dict(latitude=60.0, b_total=50000.0, dip=70.0, declination=0.0,
               convergence=0.0, G=9.80665, azi_reference="grid",
               xcl_representation="dia")
+K, SIGMA_PA, SM, R_REF, R_OFF = 3.5, 0.5, 0.3, 0.4572, 0.3048
+TOL = 1e-5
 
-# scenario: (certified lower bound, attained value)
-CERTIFIED = {
-    "01": (1.4312869029957904, 1.431287453531794),
-    "02": (3.487214759048442, 3.4872156243218266),
-    "03": (0.6073280083191959, 0.607329005168445),
-    "04": (0.47845095954034284, 0.47845174683491093),
-    "05": (1.559348598001059, 1.5593495360575207),
-    "06": (1.0726608085880576, 1.072661783833021),
-    "07": (2.053506545708857, 2.0535074030800935),
-    "08": (1.664557558988737, 1.664558248296436),
-    "09": (0.0, 0.0),
-    "10": (0.0, 0.0),
-    "11": (0.07865684857454565, 0.07865754714855562),
+# scenario: minimum separation factor
+MINIMUM = {
+    "01": 1.431287, "02": 3.483591, "03": 0.596540, "04": 0.478364,
+    "05": 1.550993, "06": 1.072400, "07": 2.049556, "08": 1.651356,
+    "09": 0.0, "10": 0.0, "11": 0.077964,
 }
-TOL = 1e-6
 
 
 def _survey(name):
@@ -55,7 +42,7 @@ def _survey(name):
         return Survey(
             md=w["MD"], inc=w["IncDeg"], azi=w["AziDeg"],
             n=w["N"], e=w["E"], tvd=w["TVD"],
-            radius=0.4572 if name == "Reference well" else 0.3048,
+            radius=R_REF if name == "Reference well" else R_OFF,
             header=SurveyHeader(name=name, **HEADER),
             error_model="ISCWSA MWD Rev5.11",
         )
@@ -66,11 +53,13 @@ def reference():
     return _survey("Reference well")
 
 
-@pytest.mark.parametrize("scenario", sorted(CERTIFIED))
-def test_min_sf_within_certified_bounds(reference, scenario):
-    lower, attained = CERTIFIED[scenario]
+@pytest.mark.parametrize("scenario", sorted(MINIMUM))
+def test_min_sf_is_the_minimum(reference, scenario):
+    offset = _survey(f"{scenario} - well")
     got = MahalanobisClearance(
-        reference, _survey(f"{scenario} - well"), k=3.5, sigma_pa=0.5, Sm=0.3
-    ).min_sf
-    assert np.isfinite(got)
-    assert lower - 1e-12 <= got <= attained + TOL, (scenario, got, lower, attained)
+        reference, offset, k=K, sigma_pa=SIGMA_PA, Sm=SM).min_sf
+    assert got == pytest.approx(MINIMUM[scenario], abs=2e-6)
+    if got > 0.0:
+        assert nothing_below(reference, offset, got - TOL, R_REF + R_OFF)
+        # and the proof does not pass what is not so
+        assert not nothing_below(reference, offset, got + TOL, R_REF + R_OFF)

@@ -15,8 +15,10 @@ Density convention (the ``gas_density_mode`` switch, shared with the engine):
   placed at that lightest, constant density (longest column -> highest shallow
   loading -> lowest KT). This is the INHERENT CONSERVATISM of the numeric
   single-bubble model; the analytical solver reproduces that safe-side bound
-  exactly, except where the gas top stands at a change in the hole while another
-  depth binds: there it takes the real column in both modes. Default.
+  exactly where the gas top stands at the depth that binds. It takes the real
+  column in both modes, and gives the ``"exact"`` value, where the gas top
+  stands at a change in the hole while another depth binds, and where the gas
+  bottom stands at a boundary or at TD (families 2/3 below). Default.
 * ``"exact"`` -- integrate the TRUE (pressure-dependent) gas density up the
   column. This is MORE ACCURATE -- it recovers the real tolerance the conservative
   bound forfeits. It is not "less conservative"; it is the accurate value, without

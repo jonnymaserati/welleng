@@ -126,14 +126,14 @@ def test_result_type_and_fields():
 
 
 def _well(azi, error_model="ISCWSA MWD Rev5.11", dazi=0.0):
-    md = np.arange(0.0, 3001.0, 30.0)
+    md = np.arange(0.0, 3001.0, 30.0)  # grid-lint: ok survey stations
     inc = np.clip((md - 600.0) / 10.0, 0.0, 60.0)
     return Survey(md=md, inc=inc, azi=np.full_like(md, azi + dazi),
                   header=SurveyHeader(**MAG_REF), error_model=error_model)
 
 
 def test_shared_declination_vector_is_the_position_derivative():
-    # Oracle independent of the error model: DEC-U is one azimuth offset for
+    # Oracle independent of the error model: DEC-OS is one azimuth offset for
     # the whole well, so its signed vector is d(position)/d(azimuth) times its
     # magnitude, by finite difference of the minimum-curvature positions. The
     # error model propagates on the balanced-tangential basis, hence the
@@ -141,8 +141,8 @@ def test_shared_declination_vector_is_the_position_derivative():
     from welleng.conditioning import source_vectors
     a, b = _well(30.0), _well(210.0)
     codes, va, vb = source_vectors(a, b, "global")
-    k = codes.index("DEC-U")
-    mag = float(np.linalg.norm(a.err.errors.errors["DEC-U"].e_DIA[-1]))
+    k = codes.index("DEC-OS")
+    mag = float(np.linalg.norm(a.err.errors.errors["DEC-OS"].e_DIA[-1]))
     d = 1e-6
     for s, v, azi in ((a, va, 30.0), (b, vb, 210.0)):
         p0 = np.c_[s.n, s.e, s.tvd]
@@ -160,7 +160,9 @@ def test_end_to_end_opposite_wells_share_globals_wider_than_independent():
     for azi_b, widens in ((180.0, True), (0.0, False)):
         b = _well(azi_b)
         codes, va, vb = source_vectors(a, b, "global")
-        assert "DEC-U" in codes and "DSTG" in codes
+        assert "DEC-OS" in codes and "DSTG" in codes
+        # well by well, so not shared (Definition Rev 5.13, table on p. 38)
+        assert "DEC-U" not in codes and "DBH-U" not in codes
         r = combine_covariances(a.cov_nev, b.cov_nev, vec_global_a=va,
                                 vec_global_b=vb, share_mode="globals_shared")
         assert bool(r.sigma_combined[-1] > r.sigma_naive[-1]) is widens

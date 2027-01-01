@@ -114,7 +114,7 @@ class FusedSurvey:
     pos_fused: NDArray[np.float64] | None = None  # (n,3) fused NEV pos, if given
     md: NDArray[np.float64] | None = None   # (k,) fused trajectory measured depth
     inc: NDArray[np.float64] | None = None  # (k,) fused trajectory inclination (deg)
-    azi: NDArray[np.float64] | None = None  # (k,) fused trajectory azimuth (deg)
+    azi: NDArray[np.float64] | None = None  # (k,) its azimuth, grid north (deg)
     cov_dia: NDArray[np.float64] | None = None  # (n,3,3) fused DIA cov (space="dia")
     innovation_mahalanobis: NDArray[np.float64] | None = None  # (n,) sqrt(d' S^-1 d)
     innovation_flag: NDArray[np.bool_] | None = None  # (n,) overlap-QC gate tripped
@@ -298,7 +298,7 @@ def _fuse_positions(survey_a, survey_b, mds, cross):
 # ``cov_nev_at`` (which also includes XCL). Only under the default "nev_direct"
 # representation is the XCL ``e_DIA`` not a clean measurement error (it lands in
 # the wrong column, inflating raw sig_inc to several degrees); there it must be
-# excluded. See projects/specs/2026-08-26_dia_space_survey_fusion.md.
+# excluded.
 _XCL_TERMS = ("XCLA", "XCLH")
 
 
@@ -365,7 +365,8 @@ def combine_surveys(
     return_trajectory : bool, default False
         Also reconstruct the fused best-estimate *trajectory* -- the BLUE
         position at each MD, recovered to (md, inc, azi) and returned in
-        :attr:`FusedSurvey.md`, ``.inc``, ``.azi`` (with ``.pos_fused``), a
+        :attr:`FusedSurvey.md`, ``.inc``, ``.azi`` (with ``.pos_fused``; the
+        azimuth is on grid north, whatever the surveys' own reference), a
         min-curve listing of the combined path. The tie-in tangent is taken from
         ``survey_a`` at the first MD; ``mds`` must be sorted ascending. This is
         the single-arc (reflection) reconstruction at the query MDs: MD is held
@@ -387,9 +388,8 @@ def combine_surveys(
           ``.md/.inc/.azi`` and ``.pos_fused`` are the DIA-fused survey;
           ``.cov_fused`` is the NEV position EOU (the reported ellipsoid);
           ``.cov_dia`` is the fused angle covariance. This is the principled
-          space for producing a fused *survey* -- see
-          ``projects/specs/2026-08-26_dia_space_survey_fusion.md`` (concept
-          pending field validation). The rigorous ``C_nev = V C_dia V^T``
+          space for producing a fused *survey* (concept pending field
+          validation). The rigorous ``C_nev = V C_dia V^T``
           propagation and the correlated (single-station-lifts-all) form are
           follow-on work.
     exclude_dia : iterable of str, optional (``space="dia"`` only)

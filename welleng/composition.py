@@ -41,13 +41,15 @@ covariance carry:
 
 The result is one unified :class:`~welleng.survey.Survey` whose total covariance
 *and* per-component (``cov_nev_global`` / ``cov_nev_systematic`` /
-``cov_nev_random``) breakdown are correctly composed. It carries no per-source
-signed vectors, so :func:`welleng.conditioning.source_vectors` refuses it and two
-composed wellbores combine only as independent.
+``cov_nev_random`` / ``cov_nev_well``) breakdown are correctly
+composed. It carries no per-source signed vectors, so
+:func:`welleng.conditioning.source_vectors` refuses it and two composed
+wellbores combine only as independent.
 """
 
 from __future__ import annotations
 
+from copy import copy
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import List, Optional, Sequence
@@ -56,6 +58,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from .conditioning import ShareMode
+from .errors.propagation import source_keys
 from .survey import Survey, SurveyHeader, grid_header
 
 __all__ = ["SurveySection", "SurveyComposition"]
@@ -231,7 +234,8 @@ class SurveyComposition:
 
         The result carries the composed total covariance (``cov_nev`` /
         ``cov_hla``) and its per-component breakdown (``cov_nev_global`` /
-        ``cov_nev_systematic`` / ``cov_nev_random``). It is cached.
+        ``cov_nev_systematic`` / ``cov_nev_random`` / ``cov_nev_well``). It
+        is cached.
         """
         if self._survey is None:
             self._survey = self._compose()
@@ -582,8 +586,7 @@ class SurveyComposition:
         runs = self._run_cache[("per_term", k, j, key)]
         owner = self._owners(groups, n_real + 1)
         terms = [
-            {n: t for n, t in r.err.errors.errors.items() if t.propagation == prop}
-            for r in runs
+            self._by_source(r, prop) for r in runs
         ]
         for name in sorted({n for d in terms for n in d}):
             v = np.zeros(3)
@@ -598,6 +601,21 @@ class SurveyComposition:
                          - np.asarray(t.e_NEV_star, dtype=float)[T])
             out += v[:, None] * v[None, :]
         return out
+
+    @staticmethod
+    def _by_source(run, prop):
+        """The error terms of ``run`` with propagation mode ``prop``, by source."""
+        terms = run.err.errors.errors
+        key = source_keys(terms)
+        return {key[n]: t for n, t in terms.items() if t.propagation == prop}
+
+    @staticmethod
+    def _header_from_tie(header, tie_md):
+        """A copy of ``header`` that tells the error model where the survey run
+        ties on: one MD, or one for each station (COMPASS ``dmd``)."""
+        header = copy(header)
+        header._tie_md = tie_md
+        return header
 
     @staticmethod
     def _owners(groups, n):
@@ -640,7 +658,9 @@ class SurveyComposition:
             md = np.append(md, nxt.md[1])
             inc = np.append(inc, nxt.inc_rad[1])
             azi = np.append(azi, nxt.azi_grid_rad[1])
-        header = groups[0].header
+        ties = np.array([g.md[0] for g in groups], dtype=float)
+        header = self._header_from_tie(
+            groups[0].header, ties[self._owners(groups, len(md))])
         # ONE propagation serves every component of this run. `attr` selects
         # which covariance to read off the build; it does not change the build.
         # A severed run measures depth from surface like any other run (no
@@ -728,7 +748,8 @@ class SurveyComposition:
         if runs is None:
             runs = cache[key] = [
                 Survey(
-                    md=md, inc=inc, azi=azi, deg=False, header=g.header,
+                    md=md, inc=inc, azi=azi, deg=False,
+                    header=self._header_from_tie(g.header, g.md[0]),
                     error_model=g.error_model, start_nev=start_nev,
                 )
                 for g in groups
@@ -736,8 +757,7 @@ class SurveyComposition:
         sigmas: List[dict] = [
             {
                 name: np.asarray(term.sigma_e_NEV, dtype=float)
-                for name, term in run.err.errors.errors.items()
-                if term.propagation == prop
+                for name, term in self._by_source(run, prop).items()
             }
             for run in runs
         ]

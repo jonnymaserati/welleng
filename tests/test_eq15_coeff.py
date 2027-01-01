@@ -58,12 +58,25 @@ def test_out_of_range_raises_rather_than_returning_none():
 
 
 def test_c0_only_is_cheaper_than_all_eleven():
-    """The point of the entry point. Not a tight bound -- just proof that a
-    c0-only caller no longer pays for c1..c10."""
-    import timeit
+    """The point of the entry point: a caller of ``c0`` does not pay for
+    ``c1``..``c10``. Counted in arithmetic operations, so the result does not
+    depend on how busy the machine is."""
+    class Counted:
+        """A number that counts the operations made with it."""
+        done = 0
 
-    rng = np.random.default_rng(1)
-    args = _invariants(rng, 20_000)
-    all_11 = timeit.timeit(lambda: _eq15_coeffs(*args), number=3) / 3
-    c0_only = timeit.timeit(lambda: _eq15_coeff(0, *args), number=3) / 3
-    assert c0_only < 0.75 * all_11, f"c0 {c0_only:.4f}s vs all {all_11:.4f}s"
+        def _count(self, *_):
+            Counted.done += 1
+            return self
+
+        __add__ = __radd__ = __sub__ = __rsub__ = __neg__ = _count
+        __mul__ = __rmul__ = __pow__ = __truediv__ = _count
+
+    def operations(f):
+        """Operations ``f`` makes on six counted numbers."""
+        Counted.done = 0
+        f(*(Counted() for _ in range(6)))
+        return Counted.done
+
+    c0_only = operations(lambda *args: _eq15_coeff(0, *args))
+    assert 0 < c0_only < 0.75 * operations(_eq15_coeffs)

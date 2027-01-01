@@ -48,6 +48,8 @@ from typing import Literal
 import numpy as np
 from numpy.typing import NDArray
 
+from .errors.propagation import source_keys
+
 ShareMode = Literal[
     "all_independent", "globals_shared", "globals_and_systematic_shared"
 ]
@@ -106,7 +108,7 @@ def source_vectors(survey_a, survey_b, propagation: str):
     ValueError
         If either survey carries no error model.
     """
-    vecs = []
+    vecs, names = [], []
     for name, s in (("survey_a", survey_a), ("survey_b", survey_b)):
         err = getattr(s, "err", None)
         if err is None:
@@ -114,14 +116,17 @@ def source_vectors(survey_a, survey_b, propagation: str):
                 f"{name} has no per-source error vectors: it carries no error "
                 "model (a composed survey keeps covariance buckets only), so a "
                 "shared source's signed vector in it is not known")
-        vecs.append({k: np.asarray(e.sigma_e_NEV, dtype=float)
+        key = source_keys(err.errors.errors)
+        vecs.append({key[k]: np.asarray(e.sigma_e_NEV, dtype=float)
                      for k, e in err.errors.errors.items()
                      if e.propagation == propagation})
-    codes = tuple(k for k in vecs[0] if k in vecs[1])
+        names.append({v: k for k, v in key.items()})
+    shared = [k for k in vecs[0] if k in vecs[1]]
+    codes = tuple(names[0][k] for k in shared)
     out = []
     for v, s in zip(vecs, (survey_a, survey_b)):
         n = len(s.md)
-        out.append(np.stack([v[k] for k in codes], axis=1) if codes
+        out.append(np.stack([v[k] for k in shared], axis=1) if shared
                    else np.zeros((n, 0, 3)))
     return codes, out[0], out[1]
 

@@ -1,6 +1,7 @@
 import numpy as np
 from numpy.linalg import norm
 from copy import deepcopy
+from functools import lru_cache
 
 try:
     import trimesh
@@ -147,9 +148,13 @@ def _leg_spheres(pos, md):
     """Chord midpoints and half lengths of a path's legs (stations ``j``,
     ``j + 1``): the leg's arc lies within half its length of its chord
     midpoint, since ``|x - mid| <= (|x - P0| + |x - P1|) / 2 <= L / 2`` for a
-    point ``x`` on the arc. Inputs for :func:`_candidate_legs`."""
+    point ``x`` on the arc. Where rounded positions put the stations further
+    apart than the leg is long, half their distance is taken, so that a leg
+    always reaches its own stations. Inputs for :func:`_candidate_legs`."""
     pos = np.asarray(pos, dtype=float)
-    return 0.5 * (pos[1:] + pos[:-1]), 0.5 * np.diff(np.asarray(md, dtype=float))
+    length = np.maximum(np.diff(np.asarray(md, dtype=float)),
+                        norm(pos[1:] - pos[:-1], axis=1))
+    return 0.5 * (pos[1:] + pos[:-1]), 0.5 * length
 
 
 def _candidate_legs(pos, spheres, p):
@@ -166,6 +171,53 @@ def _candidate_legs(pos, spheres, p):
     d_station = float(norm(np.asarray(pos) - p, axis=1).min())
     lower = norm(mid - p, axis=1) - half
     return np.flatnonzero(lower <= d_station * (1.0 + 1e-12) + 1e-12).tolist()
+
+
+def _local_minima(v):
+    """Indices of the local minima of ``v``, ends included, the first of a run
+    of equal values."""
+    w = np.concatenate([[np.inf], v, [np.inf]])
+    return np.flatnonzero((w[1:-1] < w[:-2]) & (w[1:-1] <= w[2:]))
+
+
+def _closest_on_chords(a0, a1, b0, b1):
+    """Closest points of the straight segments ``a0``-``a1`` and ``b0``-``b1``
+    (each (n, 3), or (3,) for one segment against all the others), as
+    fractions ``(s, t)`` along them.
+
+    The squared distance is a convex quadratic in ``(s, t)``, so its minimum
+    on the unit square is the unconstrained one when that lies inside, and
+    otherwise the least of the minima on the four edges, each the projection
+    of an end of one segment onto the other. All five are compared. Parallel
+    segments have no single interior point and are left to the edges."""
+    u, v, w = np.broadcast_arrays(a1 - a0, b1 - b0, a0 - b0)
+
+    def dot(x, y):
+        """Row by row dot product."""
+        return np.einsum("ji,ji->j", x, y)
+
+    uu, vv, uv, uw, vw = dot(u, u), dot(v, v), dot(u, v), dot(u, w), dot(v, w)
+    zero, one = np.zeros_like(vv), np.ones_like(vv)
+
+    def ratio(num, den):
+        """``num / den`` clipped to the segment, 0 for a segment of no length."""
+        return np.clip(np.divide(num, den, out=np.zeros_like(vv), where=den > 0),
+                       0.0, 1.0)
+
+    det = uu * vv - uv ** 2
+    skew = det > 1e-12 * uu * vv
+    s_in = np.divide(uv * vw - vv * uw, det, out=-one, where=skew)
+    t_in = np.divide(uu * vw - uv * uw, det, out=-one, where=skew)
+    inside = (s_in >= 0) & (s_in <= 1) & (t_in >= 0) & (t_in <= 1)
+    s = np.stack([np.where(inside, s_in, 0.0), zero, one,
+                  ratio(-uw, uu), ratio(uv - uw, uu)])
+    t = np.stack([np.where(inside, t_in, 0.0), ratio(vw, vv), ratio(vw + uv, vv),
+                  zero, one])
+    gap = w + s[..., None] * u - t[..., None] * v
+    d2 = np.einsum("kji,kji->kj", gap, gap)
+    d2[0, ~inside] = np.inf
+    k, j = np.argmin(d2, axis=0), np.arange(len(vv))
+    return s[k, j], t[k, j]
 
 
 class Clearance:
@@ -466,6 +518,30 @@ class Clearance:
         c = _interior_cov_nev(survey, i, float(q - md[i]))
         return p, c, _radius_on_leg(rad, i, f)
 
+    #: largest turn, rad, of a piece of a leg taken as straight when the
+    #: approaches of two legs are listed (:meth:`_pieces`)
+    _CHORD_TURN = np.radians(10.0)
+
+    def _pieces(self, curve):
+        """A curve's stations, and points inside each leg that turns more than
+        :attr:`_CHORD_TURN`, as ``(md, position, covariance, leg)``: the
+        pieces between them are close to straight. ``leg`` is the leg each
+        piece lies in."""
+        md, pos, cov, _, survey = curve
+        turn = np.asarray(survey.dogleg, float)[1:]
+        q, p, c, legs = [], [], [], []
+        for a in range(len(md) - 1):
+            n = max(1, int(np.ceil(turn[a] / self._CHORD_TURN - 1e-9)))
+            for m in range(n):
+                f = m / n
+                x = f * (md[a + 1] - md[a])
+                q.append(md[a] + x)
+                p.append(pos[a] if m == 0 else _interpolate_pos_nev(survey, float(x), a))
+                c.append((1.0 - f) * cov[a] + f * cov[a + 1])
+                legs.append(a)
+        return (np.append(q, md[-1]), np.vstack([p, pos[-1:]]),
+                np.concatenate([c, cov[-1:]]), np.asarray(legs))
+
     def _quad_form_inv(self, S, dp):
         """The combined-metric quadratic form ``dp^T S^{-1} dp`` (batched or
         scalar via ``...`` broadcasting) — the core of the Mahalanobis SF.
@@ -495,9 +571,66 @@ class Clearance:
         terms = np.where(np.isclose(proj, 0.0), 0.0, terms)
         return np.sum(terms, axis=-1)
 
+    def _hole_distance(self, S, d, R):
+        """Least Mahalanobis distance, in the metric of ``S``, from the origin
+        to the sphere of radius ``R`` about ``d``: ``S`` is (n, 3, 3), ``d``
+        (n, 3), ``R`` (n,).
+
+        The least of ``sqrt((d - b)' S^-1 (d - b))`` over ``|b| <= R``. It is 0
+        where ``|d| <= R``. Elsewhere the nearest point of the sphere is
+        ``d - b`` with ``b = (I + mu S)^-1 d``, for the one ``mu > 0`` at which
+        ``|b| = R``. ``1/|b|`` is concave and rises with ``mu``, so Newton's
+        method on it from a ``mu`` below the root climbs to the root without
+        passing it. The start is the root's lower bound
+        ``(|d| - R) / (R n'Sn)``, ``n = d/|d|`` (Jensen's inequality), which is
+        the root itself when ``S`` is isotropic.
+
+        The distance is then taken as ``(v'd - R) / sqrt(v'Sv)``, ``v = b/|b|``.
+        For any unit ``v`` that is the distance to a plane that touches the
+        sphere on the near side, so an unfinished root reads low, never high.
+
+        Along directions in which ``S`` has no variance the point cannot move:
+        where ``d`` is longer than ``R`` in those alone, the distance is
+        infinite (clear).
+        """
+        out = np.zeros(len(d))
+        D = np.sqrt(np.einsum("ni,ni->n", d, d))
+        apart = (D > R) & (D > 0.0)
+        plain = apart & (R <= 0.0)          # no hole: the centre itself
+        if plain.any():
+            out[plain] = np.sqrt(np.maximum(
+                0.0, self._quad_form_inv(S[plain], d[plain])))
+            apart &= ~plain
+        if not apart.any():
+            return out
+        d, D, R = d[apart], D[apart], R[apart]
+        lam, vec = np.linalg.eigh(S[apart])
+        lam = np.where(lam > 1e-14 * lam[:, -1:], lam, 0.0)
+        p = np.einsum("nji,nj->ni", vec, d)     # d along the axes of S
+        p2 = p * p
+        value = np.full(len(d), np.inf)
+        near = np.ones(len(d), dtype=bool)
+        if not lam.all():
+            near = np.einsum("ni,ni->n", p2, lam == 0.0) <= R * R
+            p2, lam, D, R = p2[near], lam[near], D[near], R[near]
+        mu = (D - R) * D * D / (R * np.einsum("ni,ni->n", lam, p2))
+        for _ in range(50):
+            w = 1.0 / (1.0 + mu[:, None] * lam)
+            b2 = p2 * w * w                     # squares of b along the axes
+            size = np.sqrt(np.einsum("ni->n", b2))
+            if (size - R <= 1e-9 * R).all():
+                break
+            mu = mu + (size - R) * size * size / (
+                R * np.einsum("ni,ni,ni->n", lam, b2, w))
+        value[near] = np.maximum(
+            0.0, np.einsum("ni,ni->n", p2, w) - R * size
+        ) / np.sqrt(np.einsum("ni,ni->n", lam, b2))
+        out[apart] = value
+        return out
+
     def _sf_point(self, pr, cr, rr, po, co, ro):
-        """Radii-adjusted Mahalanobis separation factor between two single
-        uncertain points — the general kernel (scalar; used by the narrowphase).
+        """Mahalanobis separation factor between two single uncertain points
+        with their holes — the general kernel (scalar; used by the narrowphase).
 
         Parameters
         ----------
@@ -507,41 +640,23 @@ class Clearance:
 
         Notes
         -----
-        Uses the combined covariance plus the isotropic project-ahead floor
-        ``sigma_pa**2 I``. ``d`` is shortened by the combined radii + surface
-        margin before the metric, so a physical overlap (centres within the
-        radii) returns 0. In a zero-variance (perfectly known) direction with a
-        non-zero offset component the metric is infinite (the offset is
-        infinitely many sigma away — clear); this matches :meth:`_sf_row`.
-
-        The ``np.isclose(proj, 0)`` guard (absolute ``atol`` 1e-8 m) only changes
-        the result when an eigenvalue is ~0, which the ``sigma_pa`` floor
-        prevents in the operational path (``S >= sigma_pa**2 I``). With
-        ``sigma_pa=0`` against a genuinely rank-deficient covariance it can only
-        drop a term, i.e. lower SF — conservative, never a missed collision.
+        The least scaled distance to any point within the combined radii +
+        surface margin of the offset's centre (:meth:`_hole_distance`), in the
+        combined covariance plus the isotropic project-ahead floor
+        ``sigma_pa**2 I``. A physical overlap (centres within the radii)
+        returns 0. With ``sigma_pa=0`` and a direction of no variance (perfectly
+        known), wells further apart in it than the radii are infinitely many
+        sigma away (clear). Matches :meth:`_sf_row`.
         """
-        d = po - pr
-        D = float(np.linalg.norm(d))
-        if D == 0.0:
-            return 0.0
         S = cr + co + (self.sigma_pa ** 2) * np.eye(3)
-        dp = d * (max(D - (rr + ro + self.Sm), 0.0) / D)
-        # the quadratic form is a squared Mahalanobis distance (>= 0); clamp a
-        # floating-point-negative to 0 (matches _get_sf_min), conservative.
-        return float(np.sqrt(max(0.0, self._quad_form_inv(S, dp)))) / self.k
+        return float(self._hole_distance(
+            S[None], (po - pr)[None], np.array([rr + ro + self.Sm]))[0]) / self.k
 
     def _sf_row(self, pr, cr, rr, Op, Oc, Ro):
         """Exact (Mahalanobis) separation factor of one reference point against
         ALL offset points (vectorised) — the broadphase scan."""
-        d = Op - pr
-        D = np.linalg.norm(d, axis=1)
         S = cr + Oc + (self.sigma_pa ** 2) * np.eye(3)
-        scale = np.divide(np.maximum(D - (rr + Ro + self.Sm), 0.0), D,
-                          out=np.zeros_like(D), where=D > 0)
-        dp = d * scale[:, None]
-        m = np.sqrt(self._quad_form_inv(S, dp))
-        m[D == 0] = 0.0
-        return m / self.k
+        return self._hole_distance(S, Op - pr, rr + Ro + self.Sm) / self.k
 
     def _pedal_sf_row(self, pr, cr, rr, Op, Oc, Ro):
         """Pedal / support-function (ISCWSA separation-rule) separation factor of
@@ -914,19 +1029,49 @@ class IscwsaClearance(Clearance):
         with np.errstate(divide="ignore", invalid="ignore"):
             return float(np.float64(dist - ref_r - best_off_r - self.Sm) / eou)
 
+    def _approaches(self):
+        """For each reference leg, the distances (m) from its first station at
+        which to sample it: where it comes closest to the offset, one for each
+        separate approach, found in closed form on near-straight pieces of
+        both wells (:func:`_closest_on_chords`), and points either side at
+        multiples of the gap there. As the wells pass, the direction between
+        them turns over a length set by the gap, and an uncertainty longer in
+        one direction can give a dip on each side of the approach."""
+        rq, rp, _, rleg = self._pieces(self._curve(self.ref))
+        _, op, _, _ = self._pieces(self._curve(self.offset))
+        out = [[] for _ in range(len(self.ref.md) - 1)]
+        for a, leg in enumerate(rleg):
+            s, t = _closest_on_chords(rp[a], rp[a + 1], op[:-1], op[1:])
+            gap = norm(rp[a] + s[:, None] * (rp[a + 1] - rp[a])
+                       - op[:-1] - t[:, None] * (op[1:] - op[:-1]), axis=1)
+            start = rq[a] - float(self.ref.md[leg])
+            length = float(self.ref.md[leg + 1]) - float(self.ref.md[leg])
+            for b in _local_minima(gap):
+                x = start + s[b] * (rq[a + 1] - rq[a])
+                if 1e-3 < x < length - 1e-3:
+                    out[leg].append(x)
+                    out[leg].extend(x + self._SF_APPROACH_STEPS * gap[b])
+        return out
+
+    #: points sampled either side of an approach, in multiples of its gap
+    _SF_APPROACH_STEPS = np.array([m * d for d in (0.25, 0.5, 1, 2, 4, 8)
+                                   for m in (-1, 1)])
+
     #: separation factors sampled inside each reference leg before refining
     _SF_LEG_SAMPLES = 8
 
-    def _leg_minima(self, j, whole_leg):
+    def _leg_minima(self, j, whole_leg, approaches=()):
         """The separation-factor minima inside reference leg ``j`` (stations
         ``j`` and ``j + 1``) that lie strictly below both its stations'
         values, as ``(md, sf)`` pairs.
 
-        The leg is sampled at :attr:`_SF_LEG_SAMPLES` interior points, and
-        every sampled local minimum (stations included as the ends) is refined
-        by bounded Brent between its neighbouring samples. With ``whole_leg``
-        bounded Brent also searches the whole leg. A dip narrower than the
-        sample spacing that neither search reaches can still be missed. Each leg is
+        The leg is sampled at :attr:`_SF_LEG_SAMPLES` interior points and
+        around each of its approaches to the offset (``approaches``, distances
+        from station ``j``, :meth:`_approaches`), and every sampled local minimum (stations included as
+        the ends) is refined by Brent between its neighbouring samples. With
+        ``whole_leg`` bounded Brent also searches the whole leg. A crossing is
+        an approach however narrow it is, so it is sampled where it is
+        closest and not only where the samples fall. Each leg is
         searched on its own: the separation factor has a kink at a station,
         where the reference leg changes. The strict comparison with the
         stations keeps a degenerate leg (a sidetrack's kick-off, where the
@@ -943,27 +1088,46 @@ class IscwsaClearance(Clearance):
             return self._get_sf_min(np.array([x]), j, delta_md)
 
         xs = np.linspace(0.0, length, self._SF_LEG_SAMPLES + 2)  # grid-lint: ok seeds
+        xs = np.unique(np.concatenate(
+            [xs, [x for x in approaches if 1e-3 < x < length - 1e-3]]))
         vals = np.array([sf[j]] + [f(x) for x in xs[1:-1]] + [sf[j + 1]])
         floor = min(sf[j], sf[j + 1])
         # each sampled local minimum between its samples, and the whole leg
         # where asked
-        brackets = [(0.0, length, np.inf)] if whole_leg else []
-        brackets += [
-            (xs[k - 1], xs[k + 1], vals[k]) for k in range(1, len(xs) - 1)
-            if vals[k] <= vals[k - 1] and vals[k] <= vals[k + 1]]
         found = []
-        for a, b, seed in brackets:
-            res = optimize.minimize_scalar(
-                f, bounds=(a, b), method="bounded", options={"xatol": 1e-6})
-            x, v = (float(res.x), float(res.fun))
-            if v > seed:
-                x, v = float(0.5 * (a + b)), float(seed)
+        searches = [dict(bounds=(0.0, length), method="bounded",
+                         options={"xatol": 1e-6})] if whole_leg else []
+        # A dip between a station and the sample next to it shows in no sample:
+        # there the station reads below that sample and the factor falls on
+        # leaving the station. The slope is taken inside the leg, as rounded
+        # station data can make a small step at the station itself.
+        step = 1e-4 * length
+        for low, x, dx, side in ((vals[0] <= vals[1], step, step, xs[:2]),
+                                 (vals[-1] <= vals[-2], length - step, -step, xs[-2:])):
+            if low and f(x + dx) < f(x):
+                searches.append(dict(bounds=tuple(side), method="bounded",
+                                     options={"xatol": 1e-6}))
+        for k in range(1, len(xs) - 1):
+            if vals[k] < vals[k - 1] and vals[k] < vals[k + 1]:
+                # three points around a dip: Brent stays in it
+                searches.append(dict(bracket=tuple(xs[k - 1:k + 2]), method="brent",
+                                     options={"xtol": 1e-9}))
+            elif vals[k] <= vals[k - 1] and vals[k] <= vals[k + 1]:
+                searches.append(dict(bounds=(xs[k - 1], xs[k + 1]), method="bounded",
+                                     options={"xatol": 1e-6}))
+        for search in searches:
+            res = optimize.minimize_scalar(f, **search)
+            x, v = float(res.x), float(res.fun)
             if v < floor and 0.0 < x < length:
                 found.append((float(self.ref.md[j]) + x, v))
-        # one point per minimum: two seeds can refine to the same one
-        found.sort()
-        return [p for i, p in enumerate(found)
-                if i == 0 or p[0] - found[i - 1][0] > 1e-3]
+        # one point per minimum, the lowest: two seeds can refine to the same one
+        points = []
+        for md, v in sorted(found):
+            if points and md - points[-1][0] <= 1e-3:
+                points[-1] = min(points[-1], (md, v), key=lambda p: p[1])
+            else:
+                points.append((md, v))
+        return points
 
     def get_sf_mins(self):
         """
@@ -988,9 +1152,11 @@ class IscwsaClearance(Clearance):
         if n > 1:
             local.update(i for i, k in ((0, 1), (n - 1, n - 2)) if sf[i] < sf[k])
         sf_interpolated = []
+        approaches = self._approaches()
         for j in range(n - 1):
             sf_interpolated.extend(
-                self._leg_minima(j, whole_leg=bool({j, j + 1} & local)))
+                self._leg_minima(j, whole_leg=bool({j, j + 1} & local),
+                                 approaches=approaches[j]))
 
         if bool(sf_interpolated):
             # Insert the minima into the reference with the ONE interpolation:
@@ -1234,27 +1400,31 @@ class MahalanobisClearance(Clearance):
     offset with its support function ``sqrt(uT.Sigma.u)`` (the tangent
     distance), which always over-states the ellipsoid's reach in an off-axis
     direction and so is conservative. This class instead uses the true
-    ellipsoid-surface distance — the Mahalanobis distance of the
-    radii-adjusted centre-to-centre vector in the combined covariance metric:
+    ellipsoid-surface distance — the Mahalanobis distance, in the combined
+    covariance metric, to the nearest point of the hole:
 
-        SF = min over both curves of
-                 sqrt(d'T (Sigma_ref + Sigma_off + sigma_pa^2 I)^-1 d') / k
+        SF = min over both curves, and over every b with |b| <= R, of
+                 sqrt((d - b)T (Sigma_ref + Sigma_off + sigma_pa^2 I)^-1 (d - b)) / k
 
-    where ``d'`` is the centre-to-centre vector shortened by the combined hole
-    radii and surface margin ``Sm``, and ``sigma_pa^2 I`` is the isotropic
+    where ``d`` is the centre-to-centre vector, ``R`` the combined hole radii
+    plus the surface margin ``Sm``, and ``sigma_pa^2 I`` is the isotropic
     project-ahead floor (mirroring the separation rule's ``sigma_pa`` term),
     which keeps the metric finite where a survey covariance is degenerate.
     The minimum is found over both wells by broadphase (all-pairs at the
     surveys' own stations) plus a continuous narrowphase refinement, so the
     worst point between stations is captured without an externally imposed
-    step. ``SF < 1`` means the offset lies within the k-sigma combined
-    ellipsoid (collision). It is a k-sigma *geometric boundary* method (not a
+    step. ``SF < 1`` means the k-sigma combined ellipsoid reaches the hole
+    (collision). Between the axes of the ellipsoid it touches the hole to one
+    side of the line between the centres, so the radii cannot be taken off
+    along that line: up to 0.31.2 they were, which read too high, most where
+    the holes are large beside the uncertainty. It is a k-sigma *geometric boundary* method (not a
     probability of collision), fast and analytic — no mesh or collision
     library required.
 
     This is the Mahalanobis distance of Brooks (SPE-116155, 2008; after
     Alfano's satellite-conjunction work); see `papers/anti-collision-
-    conservatism.md` for the derivation, validation and references. If you use
+    conservatism.md` for the derivation, validation and references (its figures
+    take the radii off along the line between the centres). If you use
     this method, please cite welleng (doi:10.5281/zenodo.20968887) and that
     paper. Author: Jonathan Corcutt, Corcutt Beheer B.V.
     (ORCID 0009-0008-1953-7760).
@@ -1276,10 +1446,9 @@ class MahalanobisClearance(Clearance):
     n_candidates : int, default 8
         Number of globally-lowest broadphase stations polished by the
         narrowphase, IN ADDITION to every local minimum of the broadphase
-        profile (so a sharp crossing is refined whatever its rank). For the
-        ISCWSA standard set the result already converges with a single
-        candidate; this is defensive headroom, not a tuned value, and remains
-        a heuristic rather than a guarantee.
+        profile (so a sharp crossing is refined whatever its rank) and every
+        separate approach of the two wells between their stations, which are
+        searched whatever this value is.
     tol : float, default 1e-3
         Narrowphase convergence tolerance on the curve parameter (measured
         depth), m. Each candidate is refined across its neighbouring
@@ -1293,19 +1462,334 @@ class MahalanobisClearance(Clearance):
         Separation factor at each reference station; ``min(sf) < 1`` is a
         collision.
     min_sf : float
-        The governing (minimum) separation factor over all stations.
+        The governing (minimum) separation factor over all stations. It is 0
+        for a sidetrack against the well it leaves, as they share a hole at
+        the kick-off.
+    min_sf_apart : float
+        The least separation factor once the wells have left the hole they
+        start in together: read this for how close a sidetrack passes further
+        down. Equal to ``min_sf`` for wells that share no hole.
     """
 
     def __init__(self, *args, n_candidates=8, tol=1e-3, **kwargs):
         self._n_candidates = n_candidates       # broadphase seeds to polish
         self._tol = tol                         # narrowphase convergence (curve param)
+        self._min_sf_apart = None
         super().__init__(*args, **kwargs)
         self.sf = self._mahalanobis_sf()
 
     @property
     def min_sf(self):
-        """The governing (minimum) separation factor; ``< 1`` is a collision."""
+        """The governing (minimum) separation factor; ``< 1`` is a collision.
+
+        0 where the wells share a hole, so for a sidetrack it says nothing of
+        a pass further down: see :attr:`min_sf_apart`."""
         return float(np.nanmin(self.sf))
+
+    @property
+    def min_sf_apart(self):
+        """The least separation factor once the wells have left the hole they
+        start in together; ``< 1`` is a collision.
+
+        The wells share a hole where one of them starts inside the hole of the
+        other (a sidetrack at its kick-off, or two wells from one trunk). From
+        there the factor climbs from 0 as they part. The climb ends where the
+        factor first falls by more than 0.001 (0.1 % above 1). It is no pass,
+        so the value is the least of the factor's minima along the reference
+        after it (or before it, on the part of the reference above the
+        kick-off), and of the factor at the reference's own ends. Where the
+        factor only climbs, it is the one at the end of the reference. An
+        overlap anywhere else still gives 0.
+
+        Equal to :attr:`min_sf` for wells that share no hole.
+        """
+        if self._min_sf_apart is None:
+            self._min_sf_apart = self._apart()
+        return self._min_sf_apart
+
+    def _apart(self):
+        """Value of :attr:`min_sf_apart`."""
+        ref, off = self._curve(self.ref), self._curve(self.offset)
+        Rmd, Rp, _, Rr, _ = ref
+        Omd, Op, Oc, Ro, _ = off
+        if len(Rmd) < 2 or len(Omd) < 2:
+            return self.min_sf
+        to_offset, to_ref = self._nearest(self.offset), self._nearest(self.ref)
+
+        # where on the reference the wells start in one hole
+        shared = []
+        gap, leg, q = to_offset(Rp[0])
+        if gap <= max(Rr[0], self._at(off, q)[2], 0.01):
+            shared.append(float(Rmd[0]))
+        gap, leg, r = to_ref(Op[0])
+        if gap <= max(Ro[0], self._at(ref, r)[2], 0.01):
+            shared.append(float(r))
+        if not shared:
+            return self.min_sf
+
+        @lru_cache(maxsize=None)
+        def least_at(r):
+            """The least factor at reference MD ``r`` over the whole offset."""
+            point = self._at(ref, r)
+
+            def at_offset(q):
+                """The factor against the offset's point at MD ``q``."""
+                return self._sf_point(*point, *self._at(off, q))
+
+            def searched(lo, hi):
+                """The least factor between two MDs of the offset."""
+                return float(optimize.minimize_scalar(
+                    at_offset, bounds=(lo, hi), method="bounded",
+                    options={"xatol": self._tol}).fun)
+
+            # the valley beside the closest point: out each way until it rises
+            _, _, q = to_offset(point[0])
+            best, ends = at_offset(q), []
+            for way, limit in ((-1.0, Omd[0]), (1.0, Omd[-1])):
+                x, v, step = q, best, 0.5
+                while x != limit:
+                    x = max(x - step, limit) if way < 0 else min(x + step, limit)
+                    last, v, step = v, at_offset(x), 2.0 * step
+                    if v > last:
+                        break
+                ends.append(x)
+            if best > 0.0:
+                best = min(best, searched(*ends))
+            # and the legs beside the best station, which can lie elsewhere
+            row = self._sf_row(*point, Op, Oc, Ro)
+            j = int(np.argmin(row))
+            best = min(best, float(row[j]))
+            for n in (j - 1, j):
+                if best > 0.0 and 0 <= n < len(Omd) - 1 and not (
+                        ends[0] <= Omd[n] and Omd[n + 1] <= ends[1]):
+                    best = min(best, searched(Omd[n], Omd[n + 1]))
+            return best
+
+        r_points = self._pieces(ref)[0]
+        o_points = self._pieces(off)[0]
+        o_beside = np.array([to_ref(self._position(off, q))[2] for q in o_points])
+
+        @lru_cache(maxsize=None)
+        def reaches(k):
+            """Reference MDs at which the offset's least point comes to, and
+            leaves, its point ``k`` (a station, or the end of a piece): the
+            factor's slope changes there. Each is the root of the slope along
+            the offset on one side of the point, which falls through 0."""
+            q, out = float(o_points[k]), []
+            for near, far in ((-0.01, -0.02), (0.01, 0.02)):
+                if not (Omd[0] <= q + far <= Omd[-1]):
+                    continue
+
+                def slope(r):
+                    """Slope of the factor along the offset beside ``q``."""
+                    point = self._at(ref, float(np.clip(r, Rmd[0], Rmd[-1])))
+                    return (self._sf_point(*point, *self._at(off, q + far))
+                            - self._sf_point(*point, *self._at(off, q + near))
+                            ) / (far - near)
+
+                a = b = float(o_beside[k])
+                step = 1.0
+                while slope(a) <= 0.0 and a > Rmd[0]:
+                    a, step = a - step, 2.0 * step
+                step = 1.0
+                while slope(b) >= 0.0 and b < Rmd[-1]:
+                    b, step = b + step, 2.0 * step
+                if slope(a) > 0.0 > slope(b):
+                    out.append(float(optimize.brentq(slope, a, b, xtol=self._tol)))
+            return out
+
+        def closest_and_furthest(a, b):
+            """Reference MDs inside ``a`` to ``b`` where the scaled distance
+            between the wells turns, both wells being single arcs of little
+            turn there, and the most the factor can change on the way from one
+            of them to the other.
+
+            The vector from one to the other is then a quadratic in MD, set by
+            its values at the ends and the middle. In coordinates scaled by the
+            covariance at the middle, and with the part along the offset left
+            out (the offset's point is free to move), its squared length is a
+            quartic: the turning points are the real roots of a cubic."""
+            d, size = [], []
+            for r in (a, 0.5 * (a + b), b):
+                p, cr, _ = self._at(ref, r)
+                _, _, q = to_offset(p)
+                po, co, _ = self._at(off, q)
+                d.append(po - p)
+                if len(d) == 2:
+                    S = cr + co
+                    along = (self._position(off, min(q + 0.5, Omd[-1]))
+                             - self._position(off, max(q - 0.5, Omd[0])))
+                size.append(np.trace(cr + co))
+            floor = max(self.sigma_pa ** 2, 1e-9 * np.trace(S), 1e-12)
+            root = np.linalg.cholesky(S + floor * np.eye(3))
+            w = np.linalg.solve(root, np.array(d).T)
+            t = np.linalg.solve(root, along)
+            t = t / norm(t)
+            w = w - np.outer(t, t @ w)
+            # through the three points, x from -1 to 1
+            c2, c1, c0 = 0.5 * (w[:, 0] + w[:, 2]) - w[:, 1], 0.5 * (
+                w[:, 2] - w[:, 0]), w[:, 1]
+            x = np.roots([2.0 * c2 @ c2, 3.0 * c1 @ c2,
+                          c1 @ c1 + 2.0 * c0 @ c2, c0 @ c1])
+            x = np.sort(x[np.abs(x.imag) < 1e-6].real)
+            # the way the vector goes (its speed is highest at an end), and the
+            # growth of the uncertainty over the interval
+            way = 2.0 * max(norm(c1 - 2.0 * c2), norm(c1 + 2.0 * c2)) / self.k
+            most = way + norm(w, axis=0).max() / self.k * (
+                max(size) - min(size)) / (min(size) + 3.0 * floor)
+            return ([float(0.5 * (a + b + v * (b - a))) for v in x
+                     if -1.0 < v < 1.0], most)
+
+        def turns(a, b):
+            """Reference MDs inside ``a`` to ``b`` where the factor turns: the
+            stationary points of the polynomial through nine Chebyshev points.
+            It is taken if the one through three of them gives the other six to
+            a tenth of :attr:`_LEAST_FALL`, or its own last terms are as small;
+            the interval is halved otherwise."""
+            x = np.cos(np.pi * (np.arange(9) + 0.5) / 9.0)
+            y = np.array([least_at(float(0.5 * (a + b + v * (b - a)))) for v in x])
+            least = 0.1 * self._LEAST_FALL * max(1.0, y.min())
+            fit = np.polynomial.Chebyshev.fit(x, y, 8, domain=[-1, 1])
+            rough = np.polynomial.Chebyshev.fit(x[1::3], y[1::3], 2, domain=[-1, 1])
+            if (np.abs(fit.coef[-3:]).sum() <= least
+                    or np.abs(rough(x) - y).max() <= least):
+                v = fit.deriv().roots()
+                v = np.sort(v[np.abs(v.imag) < 1e-9].real)
+                return [float(0.5 * (a + b + u * (b - a))) for u in v if -1.0 < u < 1.0]
+            if b - a < 1.0:
+                return []
+            mid = 0.5 * (a + b)
+            return turns(a, mid) + [mid] + turns(mid, b)
+
+        def turning_points(lo, hi):
+            """Reference MDs from ``lo`` to ``hi`` (one leg), ends included,
+            between which the factor only rises or only falls, or stays above
+            ``known``."""
+            beside = np.flatnonzero((o_beside >= 2.0 * lo - hi)
+                                    & (o_beside <= 2.0 * hi - lo))
+            breaks = np.unique([*r_points, *(r for k in beside for r in reaches(k))])
+            ends = [lo, *breaks[(breaks > lo) & (breaks < hi)].tolist(), hi]
+            out = [lo]
+            for a, b in zip(ends[:-1], ends[1:]):
+                inside, most = closest_and_furthest(a, b)
+                parts = [a, *inside, b]
+                if min(least_at(r) for r in parts) - most <= known:
+                    for u, v in zip(parts[:-1], parts[1:]):
+                        if v - u > self._tol:
+                            out += [*turns(u, v), v]
+                else:
+                    out += parts[1:]
+            return out
+
+        values = []
+
+        def climb(start, legs):
+            """Follow the factor along ``legs`` (one direction) from the shared
+            hole at ``start`` up to its first top, and add what lies past it
+            in that leg and the next to ``values``. Returns the legs left."""
+            md, sf, past, more = [], [], None, 1
+            legs = list(legs)
+            while legs and more >= 0:
+                n = legs.pop(0)
+                lo, hi = float(Rmd[n]), float(Rmd[n + 1])
+                lo, hi = (max(lo, start), hi) if down else (lo, min(hi, start))
+                if not hi > lo:
+                    continue
+                points = turning_points(lo, hi)
+                for r in points if down else points[::-1]:
+                    if md and r == md[-1]:
+                        continue
+                    md.append(r)
+                    sf.append(least_at(r))
+                    if past is None and sf[-1] < max(sf) - self._LEAST_FALL * max(1.0, max(sf)):
+                        past = int(np.argmax(sf))
+                if past is not None:
+                    more -= 1
+            if past is None:                    # it only climbs
+                values.append(sf[-1] if sf else np.inf)
+                return legs
+            values.extend(sf[past:])
+            for i in _local_minima(np.array(sf[past:])) + past:
+                if i > past and sf[i] > 0.0:
+                    lo, hi = sorted((md[i - 1], md[min(i + 1, len(md) - 1)]))
+                    values.append(float(optimize.minimize_scalar(
+                        least_at, bounds=(lo, hi), method="bounded",
+                        options={"xatol": self._tol}).fun))
+            return legs
+
+        # A factor known to lie past the climb: the one at the end of the
+        # reference, or at the stations past a fall. Nothing above it matters.
+        left = []
+        n = len(Rmd) - 1
+        known = least_at(float(Rmd[-1]))
+        first = int(np.clip(np.searchsorted(Rmd, max(shared), side="right") - 1, 0, n - 1))
+        top = np.maximum.accumulate(self.sf[first:])
+        fall = np.flatnonzero(
+            self.sf[first:] < top - self._LEAST_FALL * np.maximum(1.0, top))
+        if fall.size:
+            known = min(known, self.sf[first + fall[0] + 1:].min(initial=np.inf))
+        down = True
+        left += climb(max(shared), range(first, n))
+        down = False
+        if min(shared) > Rmd[0]:
+            first = int(np.clip(np.searchsorted(Rmd, min(shared), side="left") - 1, 0, n - 1))
+            left += climb(min(shared), range(first, -1, -1))
+
+        # Legs past both climbs: the stations' own values, searched between the
+        # stations, hold every approach there.
+        inside = np.zeros(n, dtype=bool)
+        inside[left] = True
+        for i in range(n + 1):
+            if inside[max(i - 1, 0):i + 1].all():
+                values.append(float(self.sf[i]))
+        if inside.any():
+            # sf leaves out the legs beside an approach well above its least,
+            # which is 0 here
+            for r, v in self._approach_minima(
+                    ref, off, lambda x: self._sf_point(
+                        *self._at(ref, x[0]), *self._at(off, x[1])), min(values)):
+                if inside[int(np.clip(np.searchsorted(Rmd, r, side="right") - 1, 0, n - 1))]:
+                    values.append(v)
+            for i in (0, n):
+                if inside[min(i, n - 1)]:
+                    values.append(least_at(float(Rmd[i])))
+        return float(min(values))
+
+    #: least fall of the factor (relative above 1) that ends the climb out of a
+    #: shared hole (:attr:`min_sf_apart`)
+    _LEAST_FALL = 1e-3
+
+    @staticmethod
+    def _position(curve, q):
+        """Position alone at curve parameter ``q`` (:meth:`_at` without the
+        covariance, which a distance search does not need)."""
+        md, _, _, _, survey = curve
+        k = int(np.clip(np.searchsorted(md, q, side="right") - 1, 0, len(md) - 2))
+        return _interpolate_pos_nev(survey, float(q - md[k]), k)
+
+    @staticmethod
+    def _nearest(survey):
+        """A function of a point giving its Euclidean distance to the
+        ``survey``'s path, the leg holding the closest point and its MD
+        (closed form on each candidate leg)."""
+        md, pos, _, _, _ = Clearance._curve(survey)
+        inc = np.asarray(survey.inc_rad, float)
+        azi = np.asarray(survey.azi_grid_rad, float)
+        tan = np.column_stack([np.sin(inc) * np.cos(azi),
+                               np.sin(inc) * np.sin(azi), np.cos(inc)])
+        spheres = _leg_spheres(pos, md)
+
+        def nearest(p):
+            """``(distance, leg, MD)`` of the path's closest point to ``p``."""
+            best = (np.inf, -1, 0.0)
+            for leg in _candidate_legs(pos, spheres, p):
+                x = _closest_x_on_arc(pos[leg], tan[leg], tan[leg + 1],
+                                      md[leg + 1] - md[leg],
+                                      survey.dogleg[leg + 1], p)
+                gap = float(norm(_interpolate_pos_nev(survey, float(x), leg) - p))
+                best = min(best, (gap, leg, float(md[leg] + x)))
+            return best
+        return nearest
 
     def _mahalanobis_sf(self):
         # Minimum Mahalanobis distance between two uncertain parametric curves,
@@ -1384,24 +1868,7 @@ class MahalanobisClearance(Clearance):
             return [(md[a], md[a + 1]) for a in (i - 1, i) if 0 <= a < len(md) - 1]
 
 
-        def position(curve, q):
-            """Position alone at curve parameter ``q`` (``_at`` without the
-            covariance, which the distance search does not need)."""
-            md, _, _, _, survey = curve
-            k = int(np.clip(np.searchsorted(md, q, side="right") - 1, 0, len(md) - 2))
-            return _interpolate_pos_nev(survey, float(q - md[k]), k)
-
-        def nearest_on_offset(pr):
-            """Euclidean distance from ``pr`` to the offset, the leg holding
-            the closest point and its MD (closed form on each candidate leg)."""
-            best = (np.inf, -1, 0.0)
-            for leg in _candidate_legs(Op, spheres, pr):
-                x = _closest_x_on_arc(Op[leg], o_tan[leg], o_tan[leg + 1],
-                                      Omd[leg + 1] - Omd[leg],
-                                      self.offset.dogleg[leg + 1], pr)
-                q = Omd[leg] + x
-                best = min(best, (float(norm(position(off, q) - pr)), leg, q))
-            return best
+        nearest_on_offset = self._nearest(self.offset)
 
         def from_approach(i, j):
             """Least SF from the Euclidean closest approach along each
@@ -1418,10 +1885,10 @@ class MahalanobisClearance(Clearance):
                 if not 0 <= a < len(Rmd) - 1:
                     continue
                 rq = float(optimize.minimize_scalar(
-                    lambda r: nearest_on_offset(position(ref, r))[0],
+                    lambda r: nearest_on_offset(self._position(ref, r))[0],
                     bounds=(Rmd[a], Rmd[a + 1]), method="bounded",
                     options={"xatol": self._tol}).x)
-                _, oe, oq = nearest_on_offset(position(ref, rq))
+                _, oe, oq = nearest_on_offset(self._position(ref, rq))
                 if oe in (j - 1, j):
                     o_lo, o_hi = Omd[max(j - 1, 0)], Omd[min(j + 1, len(Omd) - 1)]
                 else:
@@ -1464,7 +1931,141 @@ class MahalanobisClearance(Clearance):
                                         options={"xatol": self._tol, "fatol": 1e-7})
                 best = min(best, float(res.fun))
             sf[i] = min(best, from_approach(i, j))
+
+        # The searches above start at stations, so they miss an approach
+        # inside a leg whose two stations both read higher than a station
+        # elsewhere (a crossing mid-leg beside a long parallel run). Every
+        # pair of legs is therefore compared as well, and each separate
+        # approach searched.
+        for i, v in self._leg_approaches(ref, off, objective, sf):
+            sf[i] = min(sf[i], v)
         return sf
+
+    def _leg_approaches(self, ref, off, objective, sf):
+        """Separation-factor minima inside the reference legs that are below
+        both stations of their leg, as ``(station, value)`` pairs, the station
+        being the nearer end of the leg (:meth:`_approach_minima`)."""
+        Rmd = ref[0]
+        found = []
+        for r, v in self._approach_minima(ref, off, objective, np.nanmin(sf)):
+            i = int(np.clip(np.searchsorted(Rmd, r, side="right") - 1, 0, len(Rmd) - 2))
+            if v < min(sf[i], sf[i + 1]):
+                found.append((i if r - Rmd[i] <= Rmd[i + 1] - r else i + 1, v))
+        return found
+
+    def _approach_minima(self, ref, off, objective, least):
+        """Separation-factor minima over the two wells, as ``(reference MD,
+        value)`` pairs, one for each separate approach.
+
+        Each near-straight piece of the reference is compared with every
+        piece of the offset (:meth:`_pieces`). In coordinates scaled by the
+        inverse root of the pair's combined covariance the Mahalanobis
+        distance is a Euclidean one, so the least-factor points of the two
+        pieces are those of two straight segments, in closed form
+        (:func:`_closest_on_chords`). A pair whose factor there is no higher
+        than any neighbouring pair's is a separate approach, however narrow it
+        is and whatever lies elsewhere, and is refined on the true curves.
+
+        The slope changes at a station, so where an approach is near one the
+        legs on each side can have a minimum of their own. The lowest pair in
+        each neighbouring pair of legs is therefore refined too, unless it
+        reads higher by more than the estimate can be out: a quarter of the
+        scaled distance between the centres, as it takes one covariance for
+        each pair. An approach that reads higher than the lowest (``least``)
+        by more than that is refined alone.
+        """
+        Rmd, _, _, Rr, _ = ref
+        Omd, _, _, Ro, _ = off
+        rq, rp, rc, rleg = self._pieces(ref)
+        oq, op, oc, oleg = self._pieces(off)
+        o_mid = 0.5 * (oc[:-1] + oc[1:])
+        est = np.empty((len(rleg), len(oleg)))
+        slack = np.empty(est.shape)
+        start = np.empty(est.shape + (2,))
+        for a in range(len(rleg)):
+            S = 0.5 * (rc[a] + rc[a + 1]) + o_mid
+            # a floor for a covariance with no variance in some direction
+            floor = max(self.sigma_pa ** 2, 1e-9 * np.trace(S, axis1=1, axis2=2).max(), 1e-12)
+            root = np.linalg.cholesky(S + floor * np.eye(3))
+            seen = np.linalg.solve(root, np.stack(
+                [np.broadcast_to(rp[a], op[1:].shape) - op[:-1],
+                 np.broadcast_to(rp[a + 1], op[1:].shape) - op[:-1],
+                 op[1:] - op[:-1]], axis=-1))
+            s, t = _closest_on_chords(seen[..., 0], seen[..., 1],
+                                      np.zeros_like(op[1:]), seen[..., 2])
+            slack[a] = 0.25 / self.k * norm(
+                seen[..., 0] + s[:, None] * (seen[..., 1] - seen[..., 0])
+                - t[:, None] * seen[..., 2], axis=1)
+            est[a] = self._sf_row(
+                rp[a] + s[:, None] * (rp[a + 1] - rp[a]),
+                rc[a] + s[:, None, None] * (rc[a + 1] - rc[a]), Rr[rleg[a]],
+                op[:-1] + t[:, None] * (op[1:] - op[:-1]),
+                oc[:-1] + t[:, None, None] * (oc[1:] - oc[:-1]), Ro[oleg])
+            start[a, :, 0] = rq[a] + s * (rq[a + 1] - rq[a])
+            start[a, :, 1] = oq[:-1] + t * np.diff(oq)
+
+        # a pair no higher than its eight neighbours; of equal ones, the first
+        wide = np.pad(est, 1, constant_values=np.inf)
+        lowest = np.isfinite(est)
+        for da in (-1, 0, 1):
+            for db in (-1, 0, 1):
+                if (da, db) == (0, 0):
+                    continue
+                near = wide[1 + da:wide.shape[0] - 1 + da, 1 + db:wide.shape[1] - 1 + db]
+                lowest &= est < near if (da, db) < (0, 0) else est <= near
+        seeds = {}
+        for a, b in np.argwhere(lowest):
+            seeds[a, b] = None
+            if est[a, b] - slack[a, b] > least:
+                continue
+            for m in (rleg[a] - 1, rleg[a], rleg[a] + 1):
+                for n in (oleg[b] - 1, oleg[b], oleg[b] + 1):
+                    rows, cols = np.flatnonzero(rleg == m), np.flatnonzero(oleg == n)
+                    if (m, n) == (rleg[a], oleg[b]) or not (rows.size and cols.size):
+                        continue
+                    part = est[np.ix_(rows, cols)]
+                    u, v = np.unravel_index(np.argmin(part), part.shape)
+                    if part[u, v] <= est[a, b] + slack[a, b]:
+                        seeds[rows[u], cols[v]] = None
+        found = []
+        for a, b in seeds:
+            found.append(self._descend(
+                objective, start[a, b], rleg[a], oleg[b], Rmd, Omd))
+        return found
+
+    def _descend(self, objective, x0, i, j, Rmd, Omd):
+        """Least value of ``objective`` reached from ``x0`` in reference leg
+        ``i`` and offset leg ``j``, with the reference MD it is at.
+
+        Within one pair of legs the separation factor is smooth, and a bounded
+        quasi-Newton search (L-BFGS-B) is used: where the wells run side by
+        side the minimum lies in a long narrow valley, on which a simplex
+        stops short. The slope changes at a station, so a search that ends at
+        one goes on in the legs beyond it, as long as the value falls."""
+        def beyond(q, md, k):
+            """Leg ``k``, and the leg past the station ``q`` is at, if any."""
+            if q - md[k] <= self._tol and k > 0:
+                return (k, k - 1)
+            if md[k + 1] - q <= self._tol and k < len(md) - 2:
+                return (k, k + 1)
+            return (k,)
+
+        x, best = np.asarray(x0, float), float(objective(x0))
+        todo, done = [(i, j)], set()
+        while todo and best > 0.0:
+            i, j = todo.pop(0)
+            done.add((i, j))
+            res = optimize.minimize(
+                objective, x0=x, method="L-BFGS-B",
+                bounds=[(Rmd[i], Rmd[i + 1]), (Omd[j], Omd[j + 1])],
+                options={"eps": 1e-5, "ftol": 1e-10, "gtol": 1e-7})
+            if len(done) > 1 and not res.fun < best:
+                continue
+            if res.fun < best:
+                x, best = res.x, float(res.fun)
+            todo = [(m, n) for m in beyond(x[0], Rmd, i) for n in beyond(x[1], Omd, j)
+                    if (m, n) not in done]
+        return float(x[0]), best
 
 
 class MeshClearance(Clearance):
