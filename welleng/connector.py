@@ -18,7 +18,7 @@ from numpy.typing import ArrayLike
 from .node import Node, get_node_params
 from .sawaryn_analytical import max_radius, solve_clc
 from .utils import (
-    dls_from_radius, get_angles,
+    get_angles,
     VERTICAL_TOL, arc_step, get_dogleg, get_nev, get_rf, get_vec, radius_from_dls
 )
 
@@ -100,11 +100,10 @@ class Connector:
         Length of the hold (tangent) section between the two
         arcs.
     dls : float
-        Dogleg severity of the first arc (radians per unit
-        length).
+        Dogleg severity of the first arc, in degrees per 30 m, or
+        per 100 ft where ``unit='feet'``.
     dls2 : float
-        Dogleg severity of the second arc (radians per unit
-        length).
+        Dogleg severity of the second arc, in the units of ``dls``.
     dls_design : float
         Design DLS constraint for the first arc (radians per
         unit length).
@@ -560,7 +559,7 @@ class Connector:
         self.md2 = self.md1 + abs(self.dist_curve)
         self.md_target = self.md2 + self.tangent_length
         self.vec2 = self.vec_target
-        self.dls = np.degrees(self.dogleg) / abs(self.dist_curve) * 30
+        self.dls = np.degrees(self.denom / self.radius_design)
 
     def _min_curve_to_target(self) -> None:
         (
@@ -582,7 +581,8 @@ class Connector:
         )
         self._get_angles_target()
         self._get_md_target()
-        self.dls = np.degrees(self.dogleg) / self.dist_curve * 30
+        self.dls = np.degrees(
+            self.denom / min(self.radius_design, self.radius_critical))
 
     def _use_method(self) -> None:
         if self.method == 'hold':
@@ -1004,14 +1004,8 @@ class Connector:
         # design DLS is achievable). DLS therefore equals the design DLS.
         self.radius_critical = np.inf
         self.radius_critical2 = np.inf
-        self.dls = max(
-            np.radians(dls_from_radius(R1)),
-            np.radians(dls_from_radius(self.radius_critical))
-        )
-        self.dls2 = max(
-            np.radians(dls_from_radius(R2)),
-            np.radians(dls_from_radius(self.radius_critical2))
-        )
+        self.dls = np.degrees(self.denom / R1)
+        self.dls2 = np.degrees(self.denom / R2)
 
         self.inc2, self.azi2 = get_angles(self.vec2, nev=True).reshape(2)
         self.inc3, self.azi3 = get_angles(self.vec3, nev=True).reshape(2)

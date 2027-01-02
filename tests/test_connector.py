@@ -499,3 +499,19 @@ def test_no_warning_where_the_design_is_kept_or_not_set(dls, pos2):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         Connector(pos1=[0, 0, 0], vec1=[0, 0, 1], pos2=pos2, dls_design=dls)
+
+
+@pytest.mark.parametrize("unit, per", [("meters", 30.0), ("feet", 100.0)])
+@pytest.mark.parametrize("end", [
+    dict(pos2=[300.0, 0.0, 2000.0]),                            # curve, hold
+    dict(pos2=[300.0, 100.0, 2000.0], vec2=[0.0, 0.0, 1.0]),    # curve, hold, curve
+    dict(pos2=[300.0, 0.0, 300.0]),                             # one tighter arc
+])
+def test_dls_is_in_the_units_of_the_design(unit, per, end):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        c = Connector(pos1=[0.0, 0.0, 0.0], vec1=[0.0, 0.0, 1.0], unit=unit,
+                      dls_design=3.0, **end)
+    assert c.dls == pytest.approx(np.degrees(c.dogleg) / c.dist_curve * per)
+    if c.method == "curve_hold_curve":
+        assert c.dls == pytest.approx(3.0) and c.dls2 == pytest.approx(3.0)
