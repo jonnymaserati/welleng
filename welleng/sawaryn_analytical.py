@@ -829,15 +829,17 @@ def _path_gap(h, beta, s1, s2, t1, t4, dp, R1, R2):
     return gap, T1, T2
 
 
-def _close_paths(h, beta, s1, s2, t1, t4, dp, R1, R2, iters=12):
+def _close_paths(h, beta, s1, s2, t1, t4, dp, R1, R2, iters=20):
     """Newton on the hold direction and length until the path ends at the
     target. Three equations, three unknowns (two for the direction)."""
     scale = np.linalg.norm(dp) + R1 + R2
     gap, T1, T2 = _path_gap(h, beta, s1, s2, t1, t4, dp, R1, R2)
     size = _length(gap)
     eye = np.eye(3)
+    stuck = np.zeros(len(size), bool)
     for _ in range(iters):
-        todo = np.nonzero(np.isfinite(size) & (size > 1e-13 * scale))[0]
+        todo = np.nonzero(
+            np.isfinite(size) & (size > 1e-13 * scale) & ~stuck)[0]
         if not len(todo):
             break
         hh, T1t, T2t = h[todo], T1[todo], T2[todo]
@@ -867,39 +869,111 @@ def _close_paths(h, beta, s1, s2, t1, t4, dp, R1, R2, iters=12):
         big = _length(step[:, :2])
         step *= np.minimum(1.0, 0.2 / np.maximum(big, 1e-300))[:, None]
         moved = np.zeros(len(todo), bool)
-        cut = np.ones(len(todo))
-        for attempt in range(7):                # shorten a step that overshoots
-            rest = ~moved & ok
-            if not rest.any():
-                break
-            if attempt == 6:
-                # where paths meet, one direction does not change the end of the
-                # path: leave it out of the step
-                rest &= size[todo] < 1e-4 * scale
-                if not rest.any():
-                    break
-                step[rest] = np.einsum(
-                    'nij,nj->ni', np.linalg.pinv(M[rest], rcond=1e-4),
-                    -gap[todo[rest]])
-                cut[rest] = 1.0
-            i, st, c = todo[rest], step[rest], cut[rest]
-            h_new = (h[i] + (c*st[:, 0])[:, None]*e[rest]
-                     + (c*st[:, 1])[:, None]*g[rest])
+
+        def take(rest, step, cuts):
+            """Move each of ``rest`` by the longest of ``cuts`` of its step
+            that brings the end of its path nearer the target."""
+            if not len(rest):
+                return
+            i = np.repeat(todo[rest], len(cuts))
+            k = np.repeat(rest, len(cuts))
+            st = np.repeat(step, len(cuts), axis=0) * np.tile(cuts, len(rest))[:, None]
+            h_new = h[i] + st[:, :1]*e[k] + st[:, 1:2]*g[k]
             h_new /= _length(h_new)[:, None]
-            b_new = beta[i] + c*st[:, 2]*scale
-            gap_n, T1n, T2n = _path_gap(h_new, b_new, s1[i], s2[i], t1, t4, dp, R1, R2)
+            b_new = beta[i] + st[:, 2]*scale
+            gap_n, T1n, T2n = _path_gap(
+                h_new, b_new, s1[i], s2[i], t1, t4, dp, R1, R2)
             n = _length(gap_n)
-            good = n < size[i]
-            j = i[good]
-            h[j], beta[j], gap[j], size[j] = h_new[good], b_new[good], gap_n[good], n[good]
-            T1[j], T2[j] = T1n[good], T2n[good]
-            moved[np.nonzero(rest)[0][good]] = True
-            cut[np.nonzero(rest)[0][~good]] *= 0.25
-        size[todo[~moved]] = np.where(
-            size[todo[~moved]] < 1e-9 * scale, size[todo[~moved]], np.inf)
+            good = (n < size[i]).reshape(len(rest), -1)
+            hit = good.any(axis=1)
+            m = (np.arange(len(rest))*len(cuts) + good.argmax(axis=1))[hit]
+            j = todo[rest[hit]]
+            h[j], beta[j], gap[j], size[j] = h_new[m], b_new[m], gap_n[m], n[m]
+            T1[j], T2[j] = T1n[m], T2n[m]
+            moved[rest[hit]] = True
+
+        rest = np.flatnonzero(ok)
+        take(rest, step[rest], np.ones(1))
+        rest = np.flatnonzero(ok & ~moved)
+        if len(rest):                           # shorten a step that overshoots
+            take(rest, step[rest], 0.25**np.arange(1, 9))
+        rest = np.flatnonzero(ok & ~moved)
+        rest = rest[size[todo[rest]] < 1e-4 * scale]
+        if len(rest):
+            # where paths meet, one direction does not change the end of the
+            # path: leave it out of the step
+            take(rest, np.einsum('nij,nj->ni', np.linalg.pinv(M[rest], rcond=1e-4),
+                                 -gap[todo[rest]]), np.ones(1))
+        stuck[todo[~moved]] = True
         if not moved.any():
             break
     return h, beta, T1, T2, size
+
+
+def _short_leg_starts(t1, t4, dp, R1, R2):
+    """Starts for the paths of a leg that is short against the radii and
+    nearly straight, or ``None`` for any other leg.
+
+    There the roots of Eq. 15 lose their digits, as the radii are the largest
+    lengths in it and the leg the smallest. To second order in the turns the
+    path is a pair of quadratics in lengths of the size of the leg. With ``l``
+    along ``t1`` and ``y`` across it to the target, ``u`` and ``w`` the slopes
+    of the hold and of ``t4``, and ``x1``, ``x2`` the arc lengths (negative:
+    what a nearly full turn lacks of one)::
+
+        l = x1 + beta + x2
+        y = x1 u/2 + beta u + x2 (u + w)/2
+        |x1| = R1 |u|,  |x2| = R2 |w - u|
+
+    With ``s = (beta + l)/2`` and ``g = x2/2`` the first two give ``u = (y - g
+    w)/s``, and the others a quadratic in ``g`` each::
+
+        ((l - s - g) s)^2 = R1^2 |y - g w|^2 / 4
+        (g s)^2 = R2^2 |(s + g) w - y|^2 / 4
+
+    Their resultant is a polynomial in ``s`` alone. Returns the hold
+    directions, the holds and the signs of the two arcs.
+    """
+    size = np.linalg.norm(dp)
+    w = t4 - (t4 @ t1)*t1
+    y = (dp - (dp @ t1)*t1) / size
+    if size > R1 + R2 or t4 @ t1 < 0.9:
+        return None
+    ln = float(dp @ t1) / size
+    r1, r2 = R1/size, R2/size
+    yy, yw, ww = float(y @ y), float(y @ w), float(w @ w)
+    mul, add = np.polymul, np.polyadd
+    a1, b1, c1 = (np.array([1.0, 0.0, -r1**2*ww/4]),
+                  np.array([2.0, -2*ln, 0.0, r1**2*yw/2]),
+                  np.array([1.0, -2*ln, ln**2, 0.0, -r1**2*yy/4]))
+    a2, b2, c2 = (np.array([1.0, 0.0, -r2**2*ww/4]),
+                  r2**2 * np.array([-ww/2, yw/2]),
+                  r2**2 * np.array([-ww/4, yw/2, -yy/4]))
+    ac = add(mul(a1, c2), -mul(a2, c1))
+    ab = add(mul(a1, b2), -mul(a2, b1))
+    bc = add(mul(b1, c2), -mul(b2, c1))
+    s = np.roots(add(mul(ac, ac), -mul(ab, bc)))
+    # where two paths nearly meet, the terms left out can part them into a
+    # complex pair or put the hold below 0
+    s = s[(np.abs(s.imag) < 0.3*np.abs(s)) & (2*s.real > ln - 0.3)].real
+    s = s[np.abs(s) > 1e-9]
+    if not len(s):
+        return None
+    # the root the two quadratics share; where they are the same one, either's
+    g = np.concatenate([
+        _half_angle_roots(*(np.polyval(v, s) for v in (a1, b1, c1))),
+        _half_angle_roots(*(np.polyval(v, s) for v in (a2, b2, c2))),
+    ], axis=1)
+    s = np.repeat(s, g.shape[1])
+    g = g.ravel()
+    u = (y - g[:, None]*w) / s[:, None]
+    miss = (np.abs(np.abs(g) - r2*_length(w - u)/2)
+            + np.abs(np.abs(ln - s - g) - r1*_length(u)/2))
+    ok = np.isfinite(miss) & (miss < 0.3) & (_length(u) < 1.0)
+    s, g, u = s[ok], g[ok], u[ok]
+    h = t1 + u
+    return (h / _length(h)[:, None], np.maximum(2*s - ln, 0.0)*size,
+            np.copysign(1.0, ln - s - g), np.copysign(1.0, g))
 
 
 def _solve_paths(p1, t1, p4, t4, R1, R2):
@@ -922,7 +996,7 @@ def _solve_paths(p1, t1, p4, t4, R1, R2):
     s_mu = float(np.linalg.norm(normal))
     eta14 = float(dp @ normal) / s_mu if s_mu > 1e-9 else 0.0
     betas, real = _hold_candidates(L*L, eta1, eta4, eta14, mu, R1, R2)
-    sols = []
+    sols, stalled = [], False
     if len(betas):
         T1, T2 = _turn_candidates(betas, L*L, eta1, eta4, mu, R1, R2)
         # each turn of one arc with the two that Eq. 11 or 12 then allows the
@@ -980,20 +1054,33 @@ def _solve_paths(p1, t1, p4, t4, R1, R2):
         s1, s2 = np.copysign(1.0, T1), np.copysign(1.0, T2)
         with np.errstate(all='ignore'):
             gap = _length(_path_gap(h, b, s1, s2, t1, t4, dp, R1, R2)[0])
-            # the start of a path is within 1e-4 of closing; the others, from
-            # pairs of turns that do not belong together, lead nowhere
+            # a path starts near to closing; the others, from pairs of turns
+            # that do not belong together, lead nowhere
             near = (size > 0) & (gap < 1e-3 * scale)
+            start = _short_leg_starts(t1, t4, dp, R1, R2)
+            if start is not None and L < 0.1 * min(R1, R2):
+                near &= h @ t1 < 0.95           # the others are in ``start``
             h, b, s1, s2 = h[near], b[near], s1[near], s2[near]
-            # many seeds of one path are alike: one of them is enough
+            if start is not None:
+                h, b = np.concatenate([h, start[0]]), np.append(b, start[1])
+                s1, s2 = np.append(s1, start[2]), np.append(s2, start[3])
+            # many starts of one path are alike: one of them is enough. On a
+            # short leg the directions of its paths differ by little
+            fine = max(1.0, (R1 + R2) / (2*L))
             _, one = np.unique(
-                np.round(np.column_stack([h, b/scale, s1, s2]), 5),
+                np.round(np.column_stack([h*fine, b/L, s1, s2]), 4),
                 axis=0, return_index=True)
             h, b, s1, s2 = h[one], b[one], s1[one], s2[one]
             h, b, T1, T2, gap = _close_paths(h, b, s1, s2, t1, t4, dp, R1, R2)
-        a1, a2 = _wrap_turn(2*np.arctan(T1)), _wrap_turn(2*np.arctan(T2))
-        for i in np.argsort(gap, kind='stable'):
-            if not gap[i] < 1e-11 * scale:
-                break
+        # a turn just below 0 is no turn and not a full one; the same path with
+        # its turn at or above 0 comes first
+        none1, none2 = ((T < 0) & (-R*T < 1e-6*scale)
+                        for R, T in ((R1, T1), (R2, T2)))
+        a1 = np.where(none1, 0.0, np.mod(2*np.arctan(T1), 2*np.pi))
+        a2 = np.where(none2, 0.0, np.mod(2*np.arctan(T2), 2*np.pi))
+        for i in np.lexsort((gap, none1 | none2)):
+            if not gap[i] < 1e-10 * scale:
+                continue
             if max(abs(T1[i]), abs(T2[i])) > 1e6:
                 continue        # T of a half turn is the ratio of two roundings
             if b[i] < 0 and _length(_path_gap(       # a hold of 0, rounded
@@ -1002,13 +1089,19 @@ def _solve_paths(p1, t1, p4, t4, R1, R2):
                 continue
             _add_path(sols, max(float(b[i]), 0.0), float(a1[i]), float(a2[i]),
                       h[i].copy(), R1, R2, scale)
+        # one that all but ends at the target, and is none of the paths found
+        for i in np.flatnonzero((gap >= 1e-10*scale) & (gap < 1e-4*L) & (b >= 0)):
+            stalled |= not any(
+                abs(s['beta'] - b[i]) < 1e-2*L
+                and _length(s['hold_vec'] - h[i]) < 1e-2*L/(R1 + R2)
+                for s in sols)
     for beta, a1, a2, hold in _half_turn_paths(t1, t4, dp, mu, eta1, R1, R2, scale):
         _add_path(sols, beta, a1, a2, hold, R1, R2, scale)
     sols.sort(key=lambda s: s['total_md'])
     found = np.array([s['beta'] for s in sols])
     missing = any(
         not len(found) or np.abs(found - r).min() > 1e-4 * scale for r in real)
-    return sols, missing or _near_half_turn(sols)
+    return sols, missing or stalled or _near_half_turn(sols)
 
 
 def _half_turn_paths(t1, t4, dp, mu, eta1, R1, R2, scale):
@@ -1106,13 +1199,17 @@ def solve_clc(p1, t1, p4, t4, R1, R2=None, return_all=False):
         direction of the hold); ``None`` if no CLC exists.
         ``return_all=True``: list of such dicts, shortest first.
 
-        Every path returned ends at the target. Where the pose pair is flat
+        Every path returned ends at the target. An arc that lacks less than
+        ``2e-6 * (|p4 - p1| + R1 + R2)`` of a full circle is returned as no
+        arc, and the path then misses by up to that length (2.3 mm at radii
+        of 573 m). Where the pose pair is flat
         (``p4 - p1``, ``t1`` and ``t4`` in one plane) a path can leave the
         plane; it then has a mirror image, and the two have one entry.
 
         Each dict also carries ``possibly_incomplete`` (bool), the same for
         every solution of the call: True when a returned arc turns within
-        1 degree of pi or a real root of Eq. 15 gave no path.
+        1 degree of pi, a real root of Eq. 15 gave no path, or a path was
+        followed to near the target and not to it.
 
     Notes
     -----

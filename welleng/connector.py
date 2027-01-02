@@ -101,15 +101,16 @@ class Connector:
         arcs.
     dls : float
         Dogleg severity of the first arc, in degrees per 30 m, or
-        per 100 ft where ``unit='feet'``.
+        per 100 ft where ``unit='feet'``: the units of the argument
+        ``dls_design``, not of the attribute of that name below.
     dls2 : float
         Dogleg severity of the second arc, in the units of ``dls``.
     dls_design : float
-        Design DLS constraint for the first arc (radians per
-        unit length).
+        Design DLS constraint for the first arc, in radians per
+        30 m (or per 100 ft). The argument is in degrees.
     dls_design2 : float
-        Design DLS constraint for the second arc (radians per
-        unit length).
+        Design DLS constraint for the second arc, in radians per
+        30 m (or per 100 ft). The argument is in degrees.
     radius_design : float
         Design turn radius derived from dls_design.
     radius_design2 : float
@@ -877,6 +878,11 @@ class Connector:
                     self.dist_curve,
                     self.func_dogleg
                 ).reshape(3)
+        # a turn of no angle is a straight line
+        self.dls = (
+            np.degrees(self.denom * self.dogleg / abs(self.dist_curve))
+            if self.dogleg and self.dist_curve else 0.0
+        )
 
     def _hold(self) -> None:
         if self.pos_target is None:

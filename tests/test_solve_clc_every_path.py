@@ -227,3 +227,64 @@ def test_round_numbers_give_the_same_paths_in_every_frame():
             )]
         for other in sets[1:]:
             np.testing.assert_allclose(other, sets[0], atol=0.01)
+
+
+def _laid_out(rng, a1, b, a2, R1, R2):
+    """A path laid out forward, each turn in a random plane."""
+    def turn(t, a, R):
+        u = np.cross(t, rng.normal(size=3))
+        u /= np.linalg.norm(u)
+        to = np.cos(a)*t + np.sin(a)*u
+        return R*(np.sin(a)*t + 2*np.sin(a/2)**2*u), to/np.linalg.norm(to)
+
+    t1 = rng.normal(size=3)
+    t1 /= np.linalg.norm(t1)
+    d1, h = turn(t1, a1, R1)
+    d2, t4 = turn(h, a2, R2)
+    return t1, d1 + b*h + d2, t4
+
+
+@pytest.mark.parametrize("kind", ["direct", "first loops", "second loops",
+                                  "unequal radii"])
+def test_a_short_leg_at_a_long_radius_keeps_its_paths(kind):
+    """The leg is the smallest length and the radii the largest, so the roots
+    of Eq. 15 have few digits left for it."""
+    rng = np.random.default_rng(20270103)
+    lost = n = 0
+    for dls in (0.1, 0.5, 1, 3, 10):
+        for lo, hi in ((1, 10), (10, 30), (30, 100), (100, 500)):
+            for _ in range(15):
+                R1 = R2 = 30 / np.radians(dls)
+                if kind == "unequal radii":
+                    R2 = R1 * 10**rng.uniform(-1, 1)
+                leg = rng.uniform(lo, hi)
+                f = np.sort(rng.uniform(0, 1, 2))
+                a1, b, a2 = f[0]*leg/R1, (f[1] - f[0])*leg, (1 - f[1])*leg/R2
+                if max(a1, a2) > 3:
+                    continue
+                if kind == "first loops":
+                    a1 = 2*np.pi - a1
+                elif kind == "second loops":
+                    a2 = 2*np.pi - a2
+                t1, p4, t4 = _laid_out(rng, a1, b, a2, R1, R2)
+                sols = solve_clc(START, t1, p4, t4, R1, R2, return_all=True)
+                n += 1
+                if not any(abs(s["total_md"] - (R1*a1 + b + R2*a2))
+                           < 1e-3 + 2.1e-6*(R1 + R2) for s in sols):
+                    lost += 1
+                    assert sols and sols[0]["possibly_incomplete"], (
+                        dls, a1, b, a2, R1, R2)
+    assert lost <= 0.01 * n
+
+
+@pytest.mark.parametrize("dls", [0.1, 0.5, 1.0, 3.0])
+def test_the_connector_does_not_loop_on_a_short_leg(dls):
+    rng = np.random.default_rng(7)
+    R = 30 / np.radians(dls)
+    for leg in (5.0, 20.0, 60.0, 200.0):
+        for _ in range(5):
+            f = np.sort(rng.uniform(0.05, 0.95, 2))
+            t1, p4, t4 = _laid_out(
+                rng, f[0]*leg/R, (f[1] - f[0])*leg, (1 - f[1])*leg/R, R, R)
+            c = Connector(pos1=START, vec1=t1, pos2=p4, vec2=t4, dls_design=dls)
+            assert c.md_target <= leg + 1e-3 + 2.1e-6 * 2*R
