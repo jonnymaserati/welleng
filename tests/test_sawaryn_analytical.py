@@ -5,8 +5,7 @@ Same kickoff/target as Example 1, R1=1250 ft, R2=1750 ft → tangent-length root
 β = (1072.6, 1630.2, 1789.95, 2356.9) ft, principal β=1072.6 with subtended arc
 angles α1=13.953°, α2=13.109°.
 
-The solver is forward-verified (Eqs. 11-13 + 18-25); it does NOT use the printed
-Eq. 15, which carries a transcription/print error (see ``test_eq15_is_trapped``).
+The solver is forward-verified (Eqs. 11-13 + 18-25).
 """
 
 import numpy as np
@@ -96,15 +95,56 @@ def test_solve_clc_resultant_is_complete_on_example2():
     assert all(s['residual'] < 1e-4 for s in sols)
 
 
-def test_eq15_is_trapped():
-    # Document Sawaryn's trap: the printed Eq. 15 does NOT vanish at the true
-    # principal root (the forward-verified solver is exact there instead).
-    psi2, eta1, eta4, eta14, mu = _scalars(P1, T1, P4, T4)
-    scale = abs(eq15(500.0, psi2, eta1, eta4, eta14, mu, R1, R2))
-    assert abs(eq15(1072.6, psi2, eta1, eta4, eta14, mu, R1, R2)) > 1e-3 * scale
+def _eq15_poly(beta, psi2, eta1, eta4, eta14, mu, r1, r2):
+    """``_eq15_coeffs`` at one beta, and the size of its largest term."""
+    L = np.sqrt(psi2)
+    terms = (np.array(_eq15_coeffs(1.0, eta1/L, eta4/L, mu, r1/L, r2/L))
+             * (beta/L)**np.arange(11))
+    return terms.sum(), np.abs(terms).max()
 
 
-# --- Vectorised closed-form engine (corrected Eq. 15) ------------------------
+def test_eq15_as_printed_is_zero_at_the_four_holds_of_example_2():
+    s = _scalars(P1, T1, P4, T4)
+    L = np.sqrt(s[0])
+    co = _eq15_coeffs(1.0, s[1]/L, s[2]/L, s[4], R1/L, R2/L)
+    roots = np.roots(co[::-1]) * L
+    for printed in (1072.6, 1630.2, 1789.95, 2356.9):
+        beta = roots[np.argmin(np.abs(roots - printed))].real
+        assert beta == pytest.approx(printed, abs=0.06)
+        # each side of the root the equation is far larger, and changes sign
+        at, below, above = (eq15(b, *s, R1, R2) for b in (beta, beta - 1, beta + 1))
+        assert below * above < 0
+        assert abs(at) < 1e-5 * min(abs(below), abs(above))
+
+
+def _random_pairs(n):
+    rng = np.random.default_rng(15)
+    for _ in range(n):
+        a, b = rng.normal(size=(2, 3))
+        yield (_scalars(np.zeros(3), a/np.linalg.norm(a), rng.normal(size=3),
+                        b/np.linalg.norm(b)), *rng.uniform(0.2, 2, 2))
+
+
+def test_eq15_scales_as_length_to_the_tenth():
+    k = 0.3048
+    for (psi2, e1, e4, e14, mu), r1, r2 in _random_pairs(20):
+        big = eq15(k*0.7, k*k*psi2, k*e1, k*e4, k*e14, mu, k*r1, k*r2)
+        assert big == pytest.approx(
+            k**10 * eq15(0.7, psi2, e1, e4, e14, mu, r1, r2), rel=1e-8)
+
+
+def test_eq15_as_printed_is_the_derived_polynomial():
+    """Up to one factor for each pair, the same at every beta."""
+    for s, r1, r2 in _random_pairs(20):
+        betas = np.array([0.1, 0.4, 0.9, 1.7, 2.6]) * np.sqrt(s[0])
+        printed = np.array([eq15(b, *s, r1, r2) for b in betas])
+        derived = np.array([_eq15_poly(b, *s, r1, r2)[0] for b in betas])
+        factor = (printed @ derived) / (derived @ derived)
+        np.testing.assert_allclose(
+            printed, factor * derived, atol=1e-8 * np.abs(printed).max())
+
+
+# --- Vectorised closed-form engine (Eq. 15) ------------------------
 
 def _build_clc(dl1, tf1, dl2, tf2, dist):
     """Forward-construct a CLC path from the origin with tangent [0,0,1]; returns
@@ -127,16 +167,15 @@ def _build_clc(dl1, tf1, dl2, tf2, dist):
     return b + R @ np.array([1 - c2, 0, s2]), R @ np.array([s2, 0, c2])
 
 
-def test_corrected_eq15_vanishes_at_example2_roots():
-    # Unlike the printed (trapped) Eq. 15, the DERIVED degree-10 polynomial
-    # vanishes at all four paper roots (scale-normalised evaluation).
+def test_eq15_coefficients_vanish_at_example2_roots():
+    # The derived degree-10 polynomial vanishes at all four paper roots
+    # (scale-normalised evaluation).
     psi2, eta1, eta4, eta14, mu = _scalars(P1, T1, P4, T4)
     L = np.sqrt(psi2)
     co = _eq15_coeffs(1.0, eta1 / L, eta4 / L, mu, R1 / L, R2 / L)
     scale = max(abs(c) for c in co)
     for beta in (1072.6, 1630.2, 1789.95, 2356.9):
-        # vanishes to float-coefficient precision (~1e-6 relative); the printed
-        # Eq. 15 by contrast is O(scale) here (see test_eq15_is_trapped).
+        # vanishes to float-coefficient precision (~1e-6 relative)
         assert abs(np.polyval(co[::-1], beta / L)) < 1e-4 * scale
 
 

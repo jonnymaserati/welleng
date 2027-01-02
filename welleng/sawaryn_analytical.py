@@ -13,26 +13,24 @@ target station with two circular arcs (radii ``R1``, ``R2``) joined by a
 straight tangent of length ``beta``. The solution is parameterised by the
 tangent length and the two subtended arc angles ``alpha1``, ``alpha2``.
 
-The corrected Eq. 15, and a note on the printed one
----------------------------------------------------
+Eq. 15
+------
 The paper presents the solution two ways: the *forward* constraint equations
 (Eqs. 11-13: eta1, eta4, eta14 as functions of alpha1, alpha2, beta) and the
 *eliminated* implicit form (Eq. 15: a degree-10 polynomial in beta whose real
-positive roots are every solution). The **printed** Eq. 15 is not scale-
-covariant — it does not reproduce the paper's own worked roots under length
-normalisation, i.e. it carries a transcription error in the eliminated
-polynomial (whose true expansion the paper notes is "~4000 terms, beyond human
-capability"). The ``eq15`` function below reproduces the printed form and is
-retained only to document that trap (see ``test_eq15_is_trapped``).
+positive roots are the holds of every path). :func:`eq15` is Eq. 15 as printed.
 
-The correct degree-10 coefficients were re-derived by replicating Sawaryn's own
-surd-elimination (Appendix B: the half-angle quadratics B-15/B-16 and the
-bilinear constraint B-19), eliminating the surds symbolically (``_eq15_coeffs``).
-These power the vectorised closed-form solver ``solve_clc``, which returns
-*every* CLC solution and reproduces Example 2 of SPE-204111-PA exactly. Subtended angles are reported as the true dogleg in [0, 2*pi) so the
-measured depth ranks solutions correctly. Planar (eta14 ~ 0) and parallel-
-tangent (|mu| = 1) cases are handled by ``solve_clc_2d`` (the paper's biquadratic
-2D form). Forward-verified solvers (``solve_clc_analytical`` scan,
+Its coefficients in beta (``_eq15_coeffs``) were derived separately, by the
+paper's own surd-elimination (Appendix B: the half-angle quadratics B-15/B-16
+and the bilinear constraint B-19). They are the printed equation up to one
+common factor.
+
+``solve_clc`` finds the path of each root and reproduces Example 2 of
+SPE-204111-PA. It returns every path, flat (eta14 = 0) and parallel (|mu| = 1)
+pairs included, except that one with a turn beside a half turn (within about
+0.1 degree of it) can be left out; ``possibly_incomplete`` is then True.
+Subtended angles are the true dogleg in [0, 2*pi), so the measured depth ranks
+the paths. Forward-verified solvers (``solve_clc_analytical`` scan,
 ``solve_clc_resultant`` per-instance resultant) are provided as cross-checks.
 
 This supersedes the iterative scheme of Sawaryn & Thorogood (2005, "A Compendium
@@ -43,7 +41,7 @@ Citation
 --------
 Use of this work requires citation. Cite Sawaryn (2021, SPE-204111-PA) for the
 underlying mathematics, and — for any use of *this* (welleng's) implementation
-or its corrected coefficients — you must also cite
+or its coefficients — you must also cite
 welleng (software concept DOI 10.5281/zenodo.20968887) and the welleng
 analytical-CLC paper:
 
@@ -105,8 +103,8 @@ def subtended_angles(beta, psi2, eta1, eta4, eta14, mu, R1, R2):
 
     def _roots(A, B, C):
         disc = B*B - 4*A*C
-        if A == 0:
-            return []
+        if A == 0:                # one root finite, the other a half turn
+            return [2*np.arctan(-C / B), np.pi] if B != 0 else []
         # A TANGENCY (double root) is a real solution, not an infeasibility --
         # and it is exactly the alpha2 = 0 single-arc boundary a planner lands
         # on whenever it restates a pose-to-point result as a pose constraint.
@@ -299,26 +297,23 @@ def solve_clc_analytical(p1, t1, p4, t4, R1, R2=None, n_scan=4000, tol=1e-6):
 
 
 def eq15(beta, psi2, eta1, eta4, eta14, mu, R1, R2):
-    """Sawaryn Eq. 15 — the eliminated degree-10 polynomial. **REFERENCE ONLY.**
+    """Sawaryn (2021) Eq. 15 as printed: a degree-10 polynomial in ``beta``,
+    zero at the hold of every path.
 
-    The printed form is NOT scale-covariant (it does not reproduce the paper's
-    own worked roots under length normalisation) — it carries a transcription/
-    print error in the eliminated polynomial. ``solve_clc_analytical`` does not use it;
-    it forward-verifies via the clean Eqs. 11-13 + 18-25 instead. Kept here only
-    to document the discrepancy.
+    :func:`solve_clc` uses its coefficients in ``beta``, ``_eq15_coeffs``.
     """
     b2, mu2 = beta * beta, mu * mu
-    A = (eta1 + eta4 + (1 + mu) * b2)**2 + (1 - mu2) * eta14**2
+    A = (eta1 + eta4 + (1 + mu) * beta)**2 + (1 - mu2) * eta14**2
     inner1 = ((psi2 - b2)**2 - 4*R1**2*(psi2 - eta1**2)
               - 4*R2**2*(psi2 - eta4**2) + 4*R1**2*R2**2*(1 - mu)**2)**2
     inner2 = 16*R1**2*R2**2*(((1 + mu)*psi2 - 2*eta1*eta4 - (1 - mu)*b2)**2
                              + 4*b2*(1 - mu2)*eta14**2)
-    term2 = (32*R1**2*R2**2*(1 + mu)*(1 - mu2)*eta14**2
-             * ((psi2 - b2)**2 + 4*(R1**2*eta1**2 + R2**2*eta4**2)
-                + 4*R1**2*R2**2*(1 - mu)**2))
-    term3 = 4*(R1**2 - R2**2)*(eta1 - eta4)*beta
-    term4 = 2*(R1**2 + R2**2)*((1 - mu)*(psi2 - b2) + 2*eta1*eta4)
-    return A*(inner1 - inner2) + term2 + term3 - term4
+    inner3 = ((psi2 - b2)**2 + 4*(R1**2*eta1**2 + R2**2*eta4**2)
+              + 4*R1**2*R2**2*(1 - mu)**2
+              + 4*(R1**2 - R2**2)*(eta1 - eta4)*beta
+              - 2*(R1**2 + R2**2)*((1 - mu)*(psi2 - b2) + 2*eta1*eta4))
+    return (A*(inner1 - inner2)
+            + 32*R1**2*R2**2*(1 + mu)*(1 - mu2)*eta14**2*inner3)
 
 
 def solve_clc_resultant(p1, t1, p4, t4, R1, R2=None):
@@ -427,7 +422,7 @@ def solve_clc_resultant(p1, t1, p4, t4, R1, R2=None):
 
 
 # ----------------------------------------------------------------------------
-# Vectorised closed-form solver -- corrected Sawaryn (2021) Eq. 15.
+# Closed-form solver -- Sawaryn (2021) Eq. 15.
 # ----------------------------------------------------------------------------
 def _eq15_coeff(k, psi2, g1, g4, l, R1, R2):
     """ONE coefficient ``c<k>`` of Eq. 15 (see :func:`_eq15_coeffs`).
@@ -470,13 +465,14 @@ def _eq15_coeff(k, psi2, g1, g4, l, R1, R2):
 
 
 def _eq15_coeffs(psi2, g1, g4, l, R1, R2):
-    """Corrected Sawaryn (2021) Eq. 15 -- the degree-10 closed-form polynomial in
+    """Sawaryn (2021) Eq. 15 -- the degree-10 closed-form polynomial in
     beta. Coefficients c0..c10 as functions of the frame-invariants
     g1=eta1=Dp.t1, g4=eta4=Dp.t4, l=mu=t1.t4, psi2=|Dp|^2, and the arc radii R1,R2
     (eta14 is folded into psi2 via psi2 = (g1^2+g4^2-2 l g1 g4)/(1-l^2) + eta14^2).
     Derived by computer-algebra surd-elimination of the half-angle tangents
-    (Appendix B, Eqs. B-15, B-16, B-19, via resultant elimination); not the
-    printed Eq. 15, which carries transcription errors. Reproducible in any CAS.
+    (Appendix B, Eqs. B-15, B-16, B-19, via resultant elimination); equal to
+    the printed equation (:func:`eq15`) up to one common factor. Reproducible in
+    any CAS.
     Evaluate with scale-normalised invariants (psi2=1, g/L, R/L) for conditioning;
     roots are beta/L."""
     return [_eq15_coeff(k, psi2, g1, g4, l, R1, R2) for k in range(11)]
@@ -597,17 +593,14 @@ def _clc_refine(b, a1, a2, R1, R2, e1, e4, e14, M, mask, iters=12):
     return b, a1, a2
 
 
-def _clc_solutions(P1, T1, P4, T4, R1, R2, with_unclosed=False):
+def _clc_solutions(P1, T1, P4, T4, R1, R2):
     """Core engine: every CLC solution per pair (general, non-degenerate case).
 
     Returns ``(beta, alpha1, alpha2, total_md, valid)``, each (N, 10): the full
-    candidate set (roots of the corrected Eq. 15) with the forward-verified arc
+    candidate set (roots of Eq. 15) with the forward-verified arc
     angles, measured depth, and a validity mask. Selection (shortest / all) is
     left to the public wrappers. Assumes ``|mu| < 1`` and ``eta14 != 0`` (route
     ``|eta14|~0`` / ``|mu|~1`` to :func:`solve_clc_2d`).
-
-    ``with_unclosed=True`` appends a sixth (N, 10) mask: real positive roots of
-    Eq. 15 whose path does not close (rejected by the acceptance test).
     """
     P1, T1, P4, T4 = (np.asarray(a, float) for a in (P1, T1, P4, T4))
     dp = P4 - P1
@@ -734,11 +727,6 @@ def _clc_solutions(P1, T1, P4, T4, R1, R2, with_unclosed=False):
     a1b = _wrap_turn(a1b)
     a2b = _wrap_turn(a2b)
     md = R1b * a1b + b + R2b * a2b
-    if with_unclosed:
-        unclosed = ok & ~valid
-        if bad.any():
-            unclosed[bad] = False
-        return b, a1b, a2b, md, valid, unclosed
     return b, a1b, a2b, md, valid
 
 
@@ -748,13 +736,320 @@ def _near_half_turn(sols):
                for s in sols for x in (s['alpha1'], s['alpha2']))
 
 
-def _flag_2d(res):
-    """Add ``possibly_incomplete`` to a :func:`solve_clc_2d` result."""
-    sols = res if isinstance(res, list) else ([] if res is None else [res])
-    flag = _near_half_turn(sols)
+def _hold_candidates(psi2, eta1, eta4, eta14, mu, R1, R2):
+    """Hold lengths at which a path may close, and those that are real roots.
+
+    The positive roots of Eq. 15, with the real part of a pair that rounding
+    has made complex. Near the plane (``eta14`` small) Eq. 15 nearly splits
+    into the two biquadratics of Eq. 34 and the square of
+    ``eta1 + eta4 + (1 + mu) beta``, and its roots lose half their digits, so
+    the roots of the three factors are added. The last is the hold of a path
+    that leaves the plane of a flat pose, in two mirror images.
+    """
+    L = np.sqrt(psi2)
+    betas, real = [], []
+    flat = abs(eta14) < 1e-9 * L
+    if abs(mu) < 1.0 - 1e-9:
+        co = np.array(_eq15_coeffs(1.0, eta1/L, eta4/L, mu, R1/L, R2/L))
+        if np.isfinite(co).all() and abs(co[10]) > 1e-12 * np.abs(co).max():
+            z = _companion_roots(co[:, None])[0] * L
+            ok = (np.abs(z.imag) < 0.5 * np.abs(z.real)) & (z.real > 0)
+            betas += list(z.real[ok])
+            if np.abs(z).min() < 1e-3 * L:      # a hold of 0, either side of it
+                betas.append(0.0)
+            real += list(z.real[ok & (np.abs(z.imag) < 1e-9 * np.abs(z.real))])
+    if 1.0 + mu > 1e-9:
+        betas.append(-(eta1 + eta4) / (1.0 + mu))
+    K = ((psi2**2 - 4*R1**2*(psi2 - eta1**2) - 4*R2**2*(psi2 - eta4**2))
+         + 4*R1**2*R2**2*(1 - mu)**2)
+    for sgn in (1, -1):                                    # Eq. 34
+        half = psi2 - sgn*2*R1*R2*(1 - mu)
+        disc = half**2 - (K - sgn*4*R1*R2*((1 + mu)*psi2 - 2*eta1*eta4))
+        for u in (half + np.sqrt(max(disc, 0.0)), half - np.sqrt(max(disc, 0.0))):
+            if u > -1e-6 * psi2:
+                betas.append(np.sqrt(max(u, 0.0)))
+            if abs(u) < 1e-6 * psi2:
+                betas.append(0.0)
+            if flat and abs(u) < 1e-7 * psi2:  # at the edge of existing
+                real.append(0.0)
+    betas = np.array(betas, dtype=float)
+    return betas[betas >= 0.0], np.array(real, dtype=float)
+
+
+def _half_angle_roots(A, B, C):
+    """Both roots of ``A T^2 + B T + C`` on a new last axis, real part where a
+    pair is complex. The larger is formed first and the other from their
+    product, so neither is a difference of near equals; the infinite ``T`` of an
+    arc of pi comes out as a large number."""
+    q = -0.5 * (B + np.copysign(np.sqrt(np.maximum(B*B - 4*A*C, 0.0)), B))
+    scale = np.maximum(np.maximum(np.abs(A), np.abs(B)), np.abs(C)) + 1e-300
+    tiny = 1e-15 * scale
+    first = q / np.where(np.abs(A) < tiny, np.copysign(tiny, A), A)
+    second = C / np.where(np.abs(q) < tiny, np.copysign(tiny, q), q)
+    return np.stack([first, second], axis=-1)
+
+
+def _turn_candidates(beta, psi2, eta1, eta4, mu, R1, R2):
+    """Both half-angle tangents of each arc at each hold (Eqs. 18-25), as
+    ``(T1, T2)`` of shape (n, 2)."""
+    psb = psi2 - beta**2
+    # scaled by the square of a length so the three terms are of one size
+    s1, s2 = 4*R1**2, 4*R2**2
+    T1 = _half_angle_roots(
+        s1*((eta1 + beta)**2 - R2**2*(1 - mu**2)),
+        4*R1*(2*R2**2*(eta1 - mu*eta4) - psb*(eta1 + beta)),
+        psb**2 - s2*(psi2 - eta4**2))
+    T2 = _half_angle_roots(
+        s2*((eta4 + beta)**2 - R1**2*(1 - mu**2)),
+        4*R2*(2*R1**2*(eta4 - mu*eta1) - psb*(eta4 + beta)),
+        psb**2 - s1*(psi2 - eta1**2))
+    return T1, T2
+
+
+def _length(v):
+    return np.sqrt(np.einsum('...i,...i->...', v, v))
+
+
+def _path_gap(h, beta, s1, s2, t1, t4, dp, R1, R2):
+    """Where paths with hold direction ``h`` (n, 3) and hold ``beta`` end,
+    less the target, and the half-angle tangents of their arcs.
+
+    The path runs along its tangent polygon: ``R1 T1`` along ``t1``, then
+    ``R1 T1 + beta + R2 T2`` along ``h``, then ``R2 T2`` along ``t4``. ``s1``
+    and ``s2`` are -1 for an arc that turns through more than pi, whose
+    ``T`` is negative.
+    """
+    def half(sign, t):
+        return sign * (_length(h - t)
+                       / np.maximum(_length(h + t), 1e-150))
+    T1, T2 = half(s1, t1), half(s2, t4)
+    gap = ((R1*T1)[:, None]*(t1 + h) + beta[:, None]*h + (R2*T2)[:, None]*(h + t4)
+           - dp)
+    return gap, T1, T2
+
+
+def _close_paths(h, beta, s1, s2, t1, t4, dp, R1, R2, iters=20):
+    """Newton on the hold direction and length until the path ends at the
+    target. Three equations, three unknowns (two for the direction)."""
+    scale = np.linalg.norm(dp) + R1 + R2
+    gap, T1, T2 = _path_gap(h, beta, s1, s2, t1, t4, dp, R1, R2)
+    size = _length(gap)
+    eye = np.eye(3)
+    for n_iter in range(iters):
+        if n_iter == 10:                        # a seed of no path is dropped
+            size[size > 1e-3 * scale] = np.inf
+        todo = np.nonzero(np.isfinite(size) & (size > 1e-15 * scale))[0]
+        if not len(todo):
+            break
+        hh, T1t, T2t = h[todo], T1[todo], T2[todo]
+        # T^2 = (1 - c)/(1 + c) with c = h.t, so dT = -dc / (T (1 + c)^2)
+        J = ((R1*T1t + beta[todo] + R2*T2t)[:, None, None]) * eye
+        for R, T, t in ((R1, T1t, t1), (R2, T2t, t4)):
+            T_safe = np.where(np.abs(T) < 1e-12, np.copysign(1e-12, T), T)
+            dT = -t / (T_safe * (0.5 * np.sum((hh + t)**2, axis=-1))**2)[:, None]
+            J = J + R * (hh + t)[:, :, None] * dT[:, None, :]
+        # two directions across h: one level, and the other across both
+        x, y, z = hh.T
+        level = np.hypot(x, y)
+        upright = level < 1e-3
+        e = np.stack([np.where(upright, 0.0, -y), np.where(upright, -z, x),
+                      np.where(upright, y, 0.0)], axis=-1)
+        e /= _length(e)[:, None]
+        g = np.stack([y*e[:, 2] - z*e[:, 1], z*e[:, 0] - x*e[:, 2],
+                      x*e[:, 1] - y*e[:, 0]], axis=-1)
+        M = np.stack([np.einsum('nij,nj->ni', J, e), np.einsum('nij,nj->ni', J, g),
+                      hh * scale], axis=-1)
+        ok = np.isfinite(M).all(axis=(1, 2))
+        M = np.where(ok[:, None, None], M, eye) + 1e-15 * scale * eye
+        try:
+            step = np.linalg.solve(M, -gap[todo][..., None])[..., 0]
+        except np.linalg.LinAlgError:
+            break
+        big = _length(step[:, :2])
+        step *= np.minimum(1.0, 0.2 / np.maximum(big, 1e-300))[:, None]
+        moved = np.zeros(len(todo), bool)
+        cut = np.ones(len(todo))
+        for _ in range(6):                      # shorten a step that overshoots
+            rest = ~moved & ok
+            if not rest.any():
+                break
+            i, st, c = todo[rest], step[rest], cut[rest]
+            h_new = (h[i] + (c*st[:, 0])[:, None]*e[rest]
+                     + (c*st[:, 1])[:, None]*g[rest])
+            h_new /= _length(h_new)[:, None]
+            b_new = beta[i] + c*st[:, 2]*scale
+            gap_n, T1n, T2n = _path_gap(h_new, b_new, s1[i], s2[i], t1, t4, dp, R1, R2)
+            n = _length(gap_n)
+            good = n < size[i]
+            j = i[good]
+            h[j], beta[j], gap[j], size[j] = h_new[good], b_new[good], gap_n[good], n[good]
+            T1[j], T2[j] = T1n[good], T2n[good]
+            moved[np.nonzero(rest)[0][good]] = True
+            cut[np.nonzero(rest)[0][~good]] *= 0.25
+        size[todo[~moved]] = np.where(
+            size[todo[~moved]] < 1e-9 * scale, size[todo[~moved]], np.inf)
+        if not moved.any():
+            break
+    return h, beta, T1, T2, size
+
+
+def _solve_paths(p1, t1, p4, t4, R1, R2):
+    """Every CLC path of one pose pair, and whether one may be missing.
+
+    Each candidate hold is tried with every pair of arc angles: more than one
+    pair can close at one hold. Each candidate is then refined on the path
+    itself (:func:`_close_paths`), and kept only where the path ends at the
+    target, on the target's side of the plane.
+    """
+    t1, t4 = np.asarray(t1, float), np.asarray(t4, float)
+    dp = np.asarray(p4, float) - np.asarray(p1, float)
+    L = float(np.linalg.norm(dp))
+    if L == 0.0:
+        return [], False
+    scale = L + R1 + R2
+    mu = float(t1 @ t4)
+    eta1, eta4 = float(dp @ t1), float(dp @ t4)
+    normal = np.cross(t1, t4)
+    s_mu = float(np.linalg.norm(normal))
+    eta14 = float(dp @ normal) / s_mu if s_mu > 1e-9 else 0.0
+    betas, real = _hold_candidates(L*L, eta1, eta4, eta14, mu, R1, R2)
+    sols = []
+    if len(betas):
+        T1, T2 = _turn_candidates(betas, L*L, eta1, eta4, mu, R1, R2)
+        # each turn of one arc with the two that Eq. 11 or 12 then allows the
+        # other: at a hold where one quadratic vanishes, the other still holds
+        bb = np.repeat(betas, 2)
+        T1, T2 = T1.ravel(), T2.ravel()
+        T2_of = _half_angle_roots(eta4 + bb + R1*T1*(1 - mu), -2*R2,
+                                  eta4 - bb - R1*T1*(1 + mu))
+        T1_of = _half_angle_roots(eta1 + bb + R2*T2*(1 - mu), -2*R1,
+                                  eta1 - bb - R2*T2*(1 + mu))
+        b = np.tile(np.repeat(bb, 2), 2)
+        T1, T2 = (np.concatenate([np.repeat(T1, 2), T1_of.ravel()]),
+                  np.concatenate([T2_of.ravel(), np.repeat(T2, 2)]))
+        out = -(eta1 + eta4) / (1.0 + mu) if s_mu > 1e-6 else 0.0
+        if out > 0:
+            # a path that leaves the plane of a flat pose: the middle side of
+            # its polygon vanishes, so the other two alone make p4 - p1
+            b = np.append(b, out)
+            T1 = np.append(T1, (eta1 - mu*eta4) / (s_mu**2 * R1))
+            T2 = np.append(T2, (eta4 - mu*eta1) / (s_mu**2 * R2))
+        if s_mu <= 1e-6:
+            # parallel tangents: the turns are equal, or make up a full or a
+            # half turn, and Eq. 11 is then a quadratic in T1 alone
+            for rho in (R1 + R2, R1 - R2):
+                A, half = eta1 + betas, np.sqrt(
+                    np.maximum(rho**2 + betas**2 - eta1**2, 0.0))
+                q = rho + np.copysign(half, rho)
+                with np.errstate(divide='ignore', invalid='ignore'):
+                    T = np.concatenate([q/A, (eta1 - betas)/q])
+                    other = T if mu > 0 else -1.0/T
+                    other = other if rho == R1 + R2 else -other
+                ok = np.isfinite(T) & np.isfinite(other)
+                b = np.append(b, np.tile(betas, 2)[ok])
+                T1, T2 = np.append(T1, T[ok]), np.append(T2, other[ok])
+        S = R1*T1 + b + R2*T2
+        # the hold direction from the closed polygon, and, where the polygon's
+        # middle side vanishes, from its angles with t1 and t4, both ways
+        seeds = [(dp - (R1*T1)[:, None]*t1 - (R2*T2)[:, None]*t4)
+                 * np.sign(S + 1e-300)[:, None]]
+        c1, c2 = (1 - T1**2)/(1 + T1**2), (1 - T2**2)/(1 + T2**2)
+        if s_mu > 1e-6:
+            x, y = (c1 - mu*c2)/s_mu**2, (c2 - mu*c1)/s_mu**2
+            flat = x[:, None]*t1 + y[:, None]*t4
+            up = np.sqrt(np.maximum(1 - np.sum(flat**2, axis=-1), 0.0))[:, None]
+            seeds += [flat + up*normal/s_mu, flat - up*normal/s_mu]
+        else:                       # parallel tangents: any plane through them
+            side = np.cross(t1, np.eye(3)[np.argmin(np.abs(t1))])
+            side /= np.linalg.norm(side)
+            seeds.append(c1[:, None]*t1 + np.sqrt(1 - c1**2)[:, None]*side)
+        h = np.concatenate(seeds)
+        size = _length(h)
+        h = h / np.where(size > 0, size, 1.0)[:, None]
+        k = len(seeds)
+        b, T1, T2 = np.tile(b, k), np.tile(T1, k), np.tile(T2, k)
+        s1, s2 = np.copysign(1.0, T1), np.copysign(1.0, T2)
+        with np.errstate(all='ignore'):
+            gap = _length(_path_gap(h, b, s1, s2, t1, t4, dp, R1, R2)[0])
+            near = (size > 0) & (gap < 0.05 * scale)
+            h, b, s1, s2 = h[near], b[near], s1[near], s2[near]
+            # many seeds of one path are alike: one of them is enough
+            _, one = np.unique(
+                np.round(np.column_stack([h, b/scale, s1, s2]), 5),
+                axis=0, return_index=True)
+            h, b, s1, s2 = h[one], b[one], s1[one], s2[one]
+            h, b, T1, T2, gap = _close_paths(h, b, s1, s2, t1, t4, dp, R1, R2)
+        a1, a2 = _wrap_turn(2*np.arctan(T1)), _wrap_turn(2*np.arctan(T2))
+        for i in np.argsort(gap, kind='stable'):
+            if not gap[i] < 1e-11 * scale:
+                break
+            if max(abs(T1[i]), abs(T2[i])) > 1e6:
+                continue        # T of a half turn is the ratio of two roundings
+            if b[i] < 0 and _length(_path_gap(       # a hold of 0, rounded
+                    h[i:i+1], np.zeros(1), s1[i:i+1], s2[i:i+1],
+                    t1, t4, dp, R1, R2)[0])[0] > 1e-9 * scale:
+                continue
+            _add_path(sols, max(float(b[i]), 0.0), float(a1[i]), float(a2[i]),
+                      h[i].copy(), R1, R2, scale)
+    for beta, a1, a2, hold in _half_turn_paths(t1, t4, dp, mu, eta1, R1, R2, scale):
+        _add_path(sols, beta, a1, a2, hold, R1, R2, scale)
+    sols.sort(key=lambda s: s['total_md'])
+    found = np.array([s['beta'] for s in sols])
+    missing = any(
+        not len(found) or np.abs(found - r).min() > 1e-4 * scale for r in real)
+    return sols, missing or _near_half_turn(sols)
+
+
+def _half_turn_paths(t1, t4, dp, mu, eta1, R1, R2, scale):
+    """Paths with an arc of exactly pi, which have no ``tan(alpha/2)``.
+
+    The hold is then straight back along the tangent at that arc's other end.
+    Where the other arc is not a half turn its plane is fixed, and the offset
+    left over must be the diameter of the half turn. Two half turns need
+    parallel tangents; both planes are free, so the two diameters make any
+    offset from their difference to their sum.
+    """
+    tol = 1e-9 * scale
+    if mu > 1 - 1e-9:
+        off = np.linalg.norm(dp - eta1*t1)
+        if (eta1 <= tol and 2*abs(R1 - R2) - tol <= off <= 2*(R1 + R2) + tol):
+            yield max(-eta1, 0.0), np.pi, np.pi, -t1
+        return
+
+    def other_arc(frm, to, R):
+        """Turns from one direction to another, and where each arc ends."""
+        side = to - (to @ frm)*frm
+        s = np.linalg.norm(side)
+        if s < 1e-9:                                    # no turn at all
+            yield 0.0, np.zeros(3)
+            return
+        a = float(np.arctan2(s, to @ frm))
+        for turn, u in ((a, side/s), (2*np.pi - a, -side/s)):
+            yield turn, R*(np.sin(turn)*frm + (1 - np.cos(turn))*u)
+
+    for first in (True, False):
+        # the second case is the first run backwards from the target
+        half, full = (t1, t4) if first else (-t4, -t1)
+        R_half, R_full = (R1, R2) if first else (R2, R1)
+        d = dp if first else -dp
+        for turn, end in other_arc(-half, full, R_full):
+            left = d - end
+            beta = -float(left @ half)
+            across = np.linalg.norm(left + beta*half)
+            if beta >= -tol and abs(across - 2*R_half) <= tol:
+                a1, a2 = (np.pi, turn) if first else (turn, np.pi)
+                yield max(beta, 0.0), a1, a2, (-t1 if first else -t4)
+
+
+def _add_path(sols, beta, a1, a2, hold, R1, R2, scale):
+    """Append a path unless it is there: mirror images have one entry."""
     for s in sols:
-        s['possibly_incomplete'] = flag
-    return res
+        if (abs(s['beta'] - beta) < 1e-6 * scale
+                and R1 * abs(s['alpha1'] - a1) < 1e-6 * scale
+                and R2 * abs(s['alpha2'] - a2) < 1e-6 * scale):
+            return
+    sols.append(dict(beta=beta, alpha1=a1, alpha2=a2,
+                     total_md=R1*a1 + beta + R2*a2, hold_vec=hold))
 
 
 # TODO (max-radius solver): when no renderable CLC exists at the given radii,
@@ -773,9 +1068,9 @@ def _flag_2d(res):
 def solve_clc(p1, t1, p4, t4, R1, R2=None, return_all=False):
     """Solve the CLC point-to-target problem for a single station pair.
 
-    Main entry point. Runs the general closed-form solver first; degenerate pairs
-    (parallel/antiparallel tangents ``|mu| = 1``, or planar ``eta14 ~ 0``)
-    auto-fall back to :func:`solve_clc_2d`, so the caller need not pre-classify.
+    Main entry point, for any pair: the roots of the general form (Eq. 15) and
+    of the flat and parallel forms (Eq. 34) are all tried, so the caller need
+    not pre-classify.
 
     Parameters
     ----------
@@ -795,131 +1090,55 @@ def solve_clc(p1, t1, p4, t4, R1, R2=None, return_all=False):
     -------
     dict or list of dict or None
         ``return_all=False``: the shortest solution as a dict with keys ``beta``
-        (tangent / hold length), ``alpha1``, ``alpha2`` (arc doglegs, radians)
-        and ``total_md`` (measured depth); ``None`` if no CLC exists.
+        (tangent / hold length), ``alpha1``, ``alpha2`` (arc doglegs, radians,
+        in [0, 2 pi)), ``total_md`` (measured depth) and ``hold_vec`` (unit
+        direction of the hold); ``None`` if no CLC exists.
         ``return_all=True``: list of such dicts, shortest first.
+
+        Every path returned ends at the target. Where the pose pair is flat
+        (``p4 - p1``, ``t1`` and ``t4`` in one plane) a path can leave the
+        plane; it then has a mirror image, and the two have one entry.
 
         Each dict also carries ``possibly_incomplete`` (bool), the same for
         every solution of the call: True when a returned arc turns within
-        1 degree of pi or, in the general (3D) form, a real root of Eq. 15
-        gave a path that does not close.
+        1 degree of pi or a real root of Eq. 15 gave no path.
 
     Notes
     -----
-    A path with an arc dogleg within about 0.1 degree of pi (closer still
-    when only one arc is near pi) can be left out, and another path
-    returned in its place: the map from a root of Eq. 15 to the arc angles,
-    through ``tan(alpha/2)``, is singular at ``alpha = pi``. Where
+    More than one path can have the same hold length, so each root of Eq. 15
+    is tried with every pair of arc angles.
+
+    A path with an arc dogleg within about 0.1 degree of pi can be left out,
+    and another path returned in its place: ``tan(alpha/2)`` is singular at
+    ``alpha = pi``. An arc of exactly pi is solved directly. Where
     ``possibly_incomplete`` is True, the returned set is not proven to hold
-    every solution. On 60 random poses per case (radii 200 to 1500, hold 10
-    to 2500), it was True for every pose where a known path was missing,
-    and for 1 of 60 poses with both turns between 0.05 and 2.4 rad.
+    every solution.
+
+    ``hold_vec`` with the turns gives the path, without ``tan(alpha/2)``. The
+    plane of an arc of exactly pi is not given by it, and has to be taken from
+    the target.
     """
     R2 = R1 if R2 is None else R2
-    t1a, t4a = np.asarray(t1, float), np.asarray(t4, float)
-    mu = float(t1a @ t4a)
-    if abs(mu) > 1 - 1e-9:                           # parallel/antiparallel: use 2D form
-        return _flag_2d(solve_clc_2d(p1, t1, p4, t4, R1, R2, return_all=return_all))
-    # PLANAR (g14 = 0): route to the 2D form, per Sawaryn (2021) -- "Setting
-    # g14 = 0 causes Eq. 15 to degenerate to the 2D general equation Eq. 33",
-    # an 8th-order form quartic in b^2, and the paper explicitly recommends the
-    # degenerate cases be implemented. Running the general degree-10 Eq. 15 on a
-    # degenerate configuration is what produced unrealisable answers here: for a
-    # target displaced along the entry tangent (what a wellbore does between
-    # adjacent stations) it returned angle triples whose spherical triangle
-    # inequality is violated, i.e. no hold direction exists for them.
-    # The docstring has always claimed this routing; the code only fell back to
-    # the 2D form when the general one returned NOTHING, so it almost never ran.
-    dpa = np.asarray(p4, float) - np.asarray(p1, float)
-    _L = np.sqrt(float(dpa @ dpa))
-    if _L > 0:
-        eta14 = float(dpa @ np.cross(t1a, t4a)) / np.sqrt(1 - mu ** 2)
-        if abs(eta14) < 1e-8 * _L:
-            return _flag_2d(solve_clc_2d(p1, t1, p4, t4, R1, R2, return_all=return_all))
-    b, a1, a2, md, valid, unclosed = (
-        x[0] for x in _clc_solutions([p1], [t1], [p4], [t4], R1, R2,
-                                     with_unclosed=True))
-    sols = [dict(beta=float(b[k]), alpha1=float(a1[k]), alpha2=float(a2[k]),
-                 total_md=float(md[k])) for k in range(len(b)) if valid[k]]
-    if not sols:
-        # general form is singular here (parallel/antiparallel tangents, |mu|=1)
-        # -> the planar 2D form, which subsumes that case.
-        return _flag_2d(solve_clc_2d(p1, t1, p4, t4, R1, R2, return_all=return_all))
-    flag = bool(unclosed.any()) or _near_half_turn(sols)
+    sols, flag = _solve_paths(p1, t1, p4, t4, float(R1), float(R2))
     for s in sols:
         s['possibly_incomplete'] = flag
-    sols.sort(key=lambda s: s['total_md'])
     if return_all:
         return sols
-    return sols[0]
+    return sols[0] if sols else None
 
 
 def solve_clc_2d(p1, t1, p4, t4, R1, R2=None, return_all=False):
-    """Planar / singular CLC solve (``eta14 ~ 0``) — Sawaryn Eq. 34, biquadratic in beta.
+    """Flat (``eta14 = 0``) and parallel (``mu = +-1``) pairs.
 
-    Covers the degenerate 2D case AND the parallel/antiparallel-tangent
-    singularities ``mu = +-1`` (where the general form's ``1/(1-mu^2)`` blows up):
-    ``eta14`` is identically 0 there, so this biquadratic subsumes Sawaryn's
-    Eqs 37/38. The ``+-`` is the two arc senses (Figs 10/11). Verification uses
-    Eqs 11-12 only (the out-of-plane surd sits at 0 numerically here).
+    Eq. 15 is there ``(eta1 + eta4 + (1 + mu) beta)^2`` times the two
+    biquadratics of Eq. 34 (the two arc senses, Figs. 10 and 11). The first
+    factor is the hold of a path that leaves the plane. :func:`solve_clc`
+    tries all three for every pair, so this is the same call.
 
     return_all=False (default): the shortest solution dict, or None.
     return_all=True: list of all solution dicts, shortest first.
     """
-    if R2 is None:
-        R2 = R1
-    dp = np.asarray(p4, float) - np.asarray(p1, float)
-    mu = float(np.asarray(t1, float) @ np.asarray(t4, float))
-    psi2 = float(dp @ dp); eta1 = float(dp @ t1); eta4 = float(dp @ t4)
-    eta14 = 0.0 if abs(mu) > 1 - 1e-9 else float(dp @ np.cross(t1, t4)) / np.sqrt(1 - mu**2)
-    tol = 1e-4 * np.sqrt(psi2)
-    K = psi2**2 - 4*R1**2*(psi2-eta1**2) - 4*R2**2*(psi2-eta4**2) + 4*R1**2*R2**2*(1-mu)**2
-    Bc = (1+mu)*psi2 - 2*eta1*eta4
-    Bq = -(1-mu)
-
-    def _branch(b):                                  # best (alpha1, alpha2, residual)
-        a1s, a2s = subtended_angles(b, psi2, eta1, eta4, eta14, mu, R1, R2)
-        best = (np.inf, None, None)
-        for x1 in a1s:
-            for x2 in a2s:
-                c1, s1 = np.cos(x1), np.sin(x1); c2, s2 = np.cos(x2), np.sin(x2)
-                T1h, T2h = np.tan(x1/2), np.tan(x2/2)
-                r = np.hypot(R1*s1 + b*c1 + R2*T2h*(mu+c1) - eta1,
-                             R1*T1h*(mu+c2) + b*c2 + R2*s2 - eta4)
-                if r < best[0]:
-                    best = (r, x1, x2)
-        return best
-
-    sols = []
-    for sgn in (1, -1):                              # Eq 34 +- : the two arc senses
-        a2 = -2*psi2 - sgn*4*R1*R2*Bq
-        a0 = K - sgn*4*R1*R2*Bc
-        disc = a2**2 - 4*a0
-        if disc < 0:
-            continue
-        for u in ((-a2 + np.sqrt(disc))/2, (-a2 - np.sqrt(disc))/2):
-            if u <= 1e-12:
-                continue
-            b = float(np.sqrt(u))
-            r, x1, x2 = _branch(b)
-            # Realisability: this form verifies on Eqs 11-12 only (the
-            # out-of-plane surd sits at 0 numerically in the planar case it is
-            # written for), so on its own it will happily return an angle triple
-            # for which NO hold direction exists -- alpha2 > theta + alpha1, the
-            # spherical triangle inequality violated. Those satisfy Eqs 11-12 to
-            # machine precision and are still not paths. Gate on the accurate
-            # Gram determinant (see _gram_det); genuine coplanarity sits at 0 and
-            # still passes.
-            if x1 is not None and _gram_det(mu, x1, x2) < -_GRAM_TOL:
-                continue
-            if r < tol and not any(abs(b - s['beta']) < 1e-2 for s in sols):
-                x1, x2 = float(_wrap_turn(x1)), float(_wrap_turn(x2))
-                sols.append(dict(beta=b, alpha1=x1, alpha2=x2,
-                                 total_md=R1 * x1 + b + R2 * x2))
-    sols.sort(key=lambda s: s['total_md'])
-    if return_all:
-        return sols
-    return sols[0] if sols else None
+    return solve_clc(p1, t1, p4, t4, R1, R2, return_all=return_all)
 
 
 def _max_radius_2d(p1, t1, p4, t4, ratio):
@@ -978,6 +1197,11 @@ def _max_radius_2d(p1, t1, p4, t4, ratio):
             lo = mid
         else:
             hi = mid
+    # the edge can be a half turn, with the other arc gone: there a diameter
+    # is the whole offset
+    a = float(dp @ t1a)
+    h = float(np.linalg.norm(dp - a * t1a))
+    lo = max([lo] + [R for R in (h / 2.0, h / (2.0 * ratio)) if R > lo and feas(R)])
     R = lo                                               # largest feasible R found
     sols = feas(R)
     if not sols:
@@ -995,7 +1219,7 @@ def max_radius(p1, t1, p4, t4, ratio=1.0):
     (loop) arc, which the minimum-curvature renderer cannot draw. That maximum is
     the ``beta = 0`` (curve-curve / biarc) boundary, where the hold vanishes —
     equivalently the largest root of the constant coefficient ``c0`` of the
-    corrected Eq. 15 whose biarc has both doglegs ``<= pi``. This is the analytic
+    Eq. 15 whose biarc has both doglegs ``<= pi``. This is the analytic
     form of the classical "critical radius": the gentlest curvature that still
     reaches the target. A caller can fall back to it when no CLC exists at the
     design radii, instead of iterating the radius down.
@@ -1264,7 +1488,7 @@ def solve_clc_landing(p1, t1, p0, t4, R1, R2=None, return_all=False):
     ``eta1 = eps1 + mu*k``, ``eta4 = eps4 + k``, ``eta14 = eps14`` (constant),
     ``psi^2 = psi0^2 + 2*eps4*k + k^2``, with ``eps* = (p0 - p1).<basis>``.
     Substituting these into the biarc condition ``c0 = 0`` (the constant
-    coefficient of the corrected Eq. 15) gives a degree-10 polynomial in ``k``
+    coefficient of Eq. 15) gives a degree-10 polynomial in ``k``
     (Eq. 44) whose roots are the landing distances.
 
     The polynomial is formed explicitly and all its roots are taken at once as

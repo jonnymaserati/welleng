@@ -947,14 +947,10 @@ class Connector:
         if R2 is None:
             R2 = self.radius_design2
 
-        # Parallel/antiparallel tangents (|mu|=1) make the general closed form
-        # singular; solve_clc auto-routes those to the planar 2D form, but the
-        # transient 1/(1-mu^2) still emits a benign divide warning -> silence it.
-        with np.errstate(divide='ignore', invalid='ignore'):
-            sols = solve_clc(
-                self.pos1, self.vec1, self.pos_target, self.vec_target,
-                R1, R2, return_all=True
-            )
+        sols = solve_clc(
+            self.pos1, self.vec1, self.pos_target, self.vec_target,
+            R1, R2, return_all=True
+        )
         if not sols:
             return False
         # Prefer short-way CLCs (each arc dogleg <= pi); among them take the
@@ -964,32 +960,23 @@ class Connector:
         # shortest overall rather than rejecting. Preferring the <=pi set keeps
         # every previously-solved case bit-identical.
         _PI = np.pi + 1e-9
-        candidates = [
-            s for s in sols if s['alpha1'] <= _PI and s['alpha2'] <= _PI
-        ]
-        if not candidates:
-            candidates = sols
-        sol = min(candidates, key=lambda s: s['total_md'])
+        # A half turn has no minimum-curvature rendering: take the next path.
+        return any(
+            self._set_chc(sol, R1, R2) for sol in sorted(sols, key=lambda s: (
+                max(s['alpha1'], s['alpha2']) > _PI, s['total_md']))
+        )
 
+    def _set_chc(self, sol: dict, R1: float, R2: float) -> bool:
+        """Populate the curve-hold-curve state from one path of ``solve_clc``;
+        ``False`` where it cannot be rendered: the plane of an arc of 180
+        degrees does not follow from the directions at its ends."""
+        if min(abs(np.pi - sol['alpha1']), abs(np.pi - sol['alpha2'])) < 1e-6:
+            return False
         beta = float(sol['beta'])
         alpha1 = check_dogleg(float(sol['alpha1']))
         alpha2 = check_dogleg(float(sol['alpha2']))
 
-        t1 = self.vec1
-        t4 = self.vec_target
-        T1h = np.tan(alpha1 / 2)
-        T2h = np.tan(alpha2 / 2)
-
-        # Hold-section direction (Sawaryn 2021): the straight tangent that joins
-        # the two arcs. dp = pos_target - pos1 keeps this frame-free (the task's
-        # bare-form drops the pos1 offset, valid only at the origin).
-        dp = self.pos_target - self.pos1
-        denom = R1 * T1h + beta + R2 * T2h
-        t2 = (dp - R1 * T1h * t1 - R2 * T2h * t4) / denom
-        norm = np.linalg.norm(t2)
-        if not np.isfinite(norm) or norm == 0:
-            return False
-        t2 = t2 / norm                       # unit by construction (~1e-9)
+        t2 = sol['hold_vec']
 
         # ── Arc 1: pos1 (vec1) -> pos2 (t2), dogleg alpha1 ──────────────────
         self.dogleg = alpha1
