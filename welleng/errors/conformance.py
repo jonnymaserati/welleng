@@ -56,7 +56,12 @@ class TermResult:
 
 
 def _bindings_from_survey(survey) -> dict[str, Any]:
-    """Variable namespace for formula evaluation."""
+    """Variable namespace for formula evaluation. Raises ``ValueError`` where
+    the survey header has no field strength."""
+    if not TE.is_field_strength(survey.header.b_total):
+        raise ValueError(
+            f"the survey header's b_total is {survey.header.b_total!r}; it is "
+            "the total field strength in nT, above zero")
     md = np.asarray(survey.md, dtype=float)
     inc = np.asarray(survey.inc_rad, dtype=float)
     azt = np.asarray(survey.azi_true_rad, dtype=float)
@@ -80,8 +85,8 @@ def _bindings_from_survey(survey) -> dict[str, Any]:
         "Gfield": float(survey.header.G),
         "GField": float(survey.header.G),   # casing alias (ABIXY formulas use GField)
         "Dip": float(survey.header.dip),
-        "BField": float(survey.header.b_total or 50000.0),
-        "Bfield": float(survey.header.b_total or 50000.0),   # casing alias (MFI formulas use Bfield)
+        "BField": float(survey.header.b_total),
+        "Bfield": float(survey.header.b_total),   # casing alias (MFI formulas use Bfield)
         "EarthRate": 7.292115e-5 * 3600.0,  # rad/hr; Definition Rev 5.13 s4.3
         "Latitude": np.radians(float(survey.header.latitude or 0.0)),
         "RAD": np.pi / 180.0,             # used in some singularity formulas

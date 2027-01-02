@@ -449,6 +449,20 @@ def _latitude_rad(survey, em) -> float:
     return np.radians(float(hdr.latitude))      # unused by this model
 
 
+#: The names by which a formula uses each magnetic reference value.
+_MAGNETIC_NAMES = {
+    "b_total": {"BField", "Bfield", "mtot"},
+    "dip": {"Dip", "dip"},
+    "declination": {"AzM", "AzMPrev", "azm"},
+}
+
+
+def is_field_strength(value) -> bool:
+    """Whether ``value`` can be a total magnetic field strength, in nT: a
+    finite number above zero."""
+    return value is not None and bool(np.isfinite(value)) and value > 0
+
+
 class ToolError:
     def __init__(
         self,
@@ -743,6 +757,39 @@ class ToolError:
 
         return self.func_dict[func](code, error, mag, propagation, **kwargs)
 
+    def _refuse_missing_magnetic_reference(self, code, term):
+        """Raise ``ValueError`` where a formula of ``term`` uses the field
+        strength, the dip or the magnetic azimuth and the survey header does
+        not have the value: it is a package default, or a field strength that
+        is not a positive number. Names reached through the model's
+        intermediate formulas count as used."""
+        names = set()
+        for key, text in term.items():
+            if isinstance(text, str) and key.endswith(
+                    ("_formula", "_singularity")):
+                names.update(re.findall(r"[A-Za-z_]\w*", text))
+        for interm in reversed(self.em.get("edm_intermediates", [])):
+            if interm["name"] in names:
+                names.update(
+                    re.findall(r"[A-Za-z_]\w*", str(interm["formula"])))
+        header = self.e.survey.header
+        source = getattr(header, "mag_source", None) or {}
+        missing = [
+            field for field, used in _MAGNETIC_NAMES.items()
+            if names & used and (
+                source.get(field) == "default"
+                or (field == "b_total"
+                    and not is_field_strength(header.b_total)))
+        ]
+        if missing:
+            raise ValueError(
+                f"Error term {code!r} uses the magnetic field and the survey "
+                f"header has no {', '.join(missing)}. Provide it on the "
+                "SurveyHeader (b_total in nT, above zero), or provide the "
+                "well's latitude, longitude and survey_date so it can be "
+                "looked up."
+            )
+
     def _call_interpreter(self, code, term, mag, propagation):
         """JSON-tool term evaluation via formula-string interpreter.
 
@@ -760,6 +807,10 @@ class ToolError:
         post; see welleng/errors/conformance.py output.
         """
         survey = self.e.survey
+        self._refuse_missing_magnetic_reference(code, term)
+        # nan where it is not known: a term that uses it was refused above
+        b_total = (float(survey.header.b_total)
+                   if is_field_strength(survey.header.b_total) else np.nan)
         n = len(survey.md)
         md = np.asarray(survey.md, dtype=float)
         inc = np.asarray(survey.inc_rad, dtype=float)
@@ -793,8 +844,8 @@ class ToolError:
             "Gfield": float(survey.header.G),
             "GField": float(survey.header.G),   # casing alias: some sheet formulas (ABIXY) use GField
             "Dip": float(survey.header.dip),
-            "BField": float(survey.header.b_total or 50000.0),
-            "Bfield": float(survey.header.b_total or 50000.0),   # casing alias: MFI formulas use Bfield
+            "BField": b_total,
+            "Bfield": b_total,   # casing alias: MFI formulas use Bfield
             "EarthRate": earth_rate,
             "Latitude": _latitude_rad(survey, self.em),
             "NoiseReductionFactor": nrf,

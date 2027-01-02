@@ -14,7 +14,7 @@ import warnings
 
 import numpy as np
 import yaml
-from .errors.tool_errors import ToolError
+from .errors.tool_errors import ToolError, is_field_strength
 from .utils import cov_from_vec
 
 
@@ -278,8 +278,8 @@ class ErrorModel():
         user-provided location — the header's fallback values (or a lookup at
         the fallback location) are placeholders, not a geomagnetic reference,
         and would silently bias every magnetic term. Unclassified models are
-        treated as magnetic (the strict direction). See
-        ``SurveyHeader.mag_source``.
+        treated as magnetic (the strict direction). A field strength that is
+        not a positive number is refused too. See ``SurveyHeader.mag_source``.
         """
         if isinstance(model, dict):
             tool_type = str(
@@ -294,6 +294,13 @@ class ErrorModel():
             )
         if is_gyro:
             return
+        b_total = self.survey.header.b_total
+        if b_total is not None and not is_field_strength(b_total):
+            raise ValueError(
+                f"error_model {self.error_model!r} is a magnetic model and "
+                f"the survey header's b_total is {b_total!r}; it is the total "
+                "field strength in nT, above zero."
+            )
         sources = getattr(self.survey.header, 'mag_source', None)
         if sources is None:     # header predates provenance tracking
             return
