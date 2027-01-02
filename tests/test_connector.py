@@ -1,3 +1,5 @@
+import warnings
+
 import pytest
 import numpy as np
 
@@ -468,3 +470,32 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+@pytest.mark.parametrize("unit, needed", [("meters", "13.75 deg/30 m"),
+                                          ("feet", "45.84 deg/100 ft")])
+def test_a_target_inside_the_design_turn_is_warned_about(unit, needed):
+    """50 out and 100 down from vertical: the one arc that reaches it has a
+    radius of (50**2 + 100**2) / (2 * 50) = 125."""
+    kwargs = dict(pos1=[0, 0, 0], vec1=[0, 0, 1], pos2=[50, 0, 100], unit=unit)
+    with pytest.warns(UserWarning, match=f"needs {needed}"):
+        c = Connector(dls_design=3.0, **kwargs)
+    assert c.radius_critical == pytest.approx(125.0)
+    np.testing.assert_allclose(c.pos_target, [50, 0, 100])
+
+
+def test_a_direction_too_far_for_the_measured_depth_is_warned_about():
+    with pytest.warns(UserWarning, match="needs 18 deg/30 m"):
+        Connector(pos1=[0, 0, 0], vec1=[0, 0, 1], md2=100, inc2=60, azi2=0,
+                  dls_design=3.0)
+
+
+@pytest.mark.parametrize("dls, pos2", [
+    (None, [50, 0, 100]),       # the least curvature is asked for
+    (1e-8, [50, 0, 100]),
+    (3.0, [50, 0, 1000]),       # within the design
+])
+def test_no_warning_where_the_design_is_kept_or_not_set(dls, pos2):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        Connector(pos1=[0, 0, 0], vec1=[0, 0, 1], pos2=pos2, dls_design=dls)

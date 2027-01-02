@@ -220,7 +220,11 @@ class Connector:
             Start measured depth.
         dls_design : float
             Design DLS for the first curve section in
-            deg/30m (meters) or deg/100ft (feet).
+            deg/30m (meters) or deg/100ft (feet). Where one arc to the
+            target needs more than this, the tighter arc is returned with a
+            ``UserWarning``; its radius is ``radius_critical``. ``None`` (or a
+            value of 1e-5 or less) asks for the least curvature, without the
+            warning.
         dls_design2 : float or None
             Design DLS for the second curve section. Defaults
             to dls_design if None.
@@ -623,10 +627,37 @@ class Connector:
                     self.method = 'min_curve_to_target'
                     self._min_curve_to_target()
 
+        self._warn_if_tighter_than_design()
+
         if self.direct_only:
             self._assert_direct()
         else:
             self._warn_if_looping()
+
+    def _warn_if_tighter_than_design(self) -> None:
+        """Warn when one arc to the target needs more than the design DLS.
+
+        The path still ends at the target. ``on_infeasible`` does not apply
+        here: it is for a target with a direction.
+        """
+        if (
+            self.method not in ('min_curve_to_target', 'min_curve')
+            or not np.degrees(self.dls_design) > 1e-5
+            or not self.radius_critical < self.radius_design * (1 - 1e-6)
+        ):
+            return
+        per = "30 m" if self.unit == 'meters' else "100 ft"
+        needed = np.degrees(self.denom / self.radius_critical)
+        warnings.warn(
+            "The target cannot be reached at the design dogleg severity: the "
+            f"path needs {needed:.4g} deg/{per} "
+            f"(radius {self.radius_critical:.6g}) where the design is "
+            f"{np.degrees(self.dls_design):.4g} "
+            f"(radius {self.radius_design:.6g}). The path returned EXCEEDS "
+            "the design DLS. Pass dls_design=None to ask for the least "
+            "curvature without this warning.",
+            UserWarning, stacklevel=4,
+        )
 
     def _warn_if_looping(self) -> None:
         """Warn once when a solution loops the long way round.
