@@ -191,16 +191,16 @@ def _json_to_em_adapter(model: dict) -> dict:
         ("gxy_running_speed", "GXYRunningSpeed"),
         ("xy_static_gyro_end_inc", "XY Static Gyro End Inc"),
         ("noise_reduction_factor", "Noise Reduction Factor"),
-        # SPE 90408 App. C box-11 periodic re-initialisation (opt-in): the
-        # along-hole spacing min_D (metres) at which a continuous gyro survey
-        # is re-gyrocompassed to bound drift. Surfaced so the ToolError can
-        # bind it; the feature only ACTIVATES when `periodic_reinit` is true
-        # (see ToolError._resolve_periodic_reinit).
+        # SPE 90408 Table 11: the inclination of the initialisation of the
+        # continuous survey (radians), where it is not the end of the
+        # stationary range, and the minimum distance between initialisations
+        # (metres). See ToolError._initialisations.
+        ("init_inc", "Initialisation Inc"),
         ("min_dist_between_initialisations", "Min Dist Between Initialisations"),
     ):
         if src_key in pp:
             header[hdr_key] = pp[src_key]
-    # Opt-in switch for the (theoretical, UNVALIDATED) periodic re-init. Always
+    # Opt-in switch for the (UNVALIDATED) periodic re-gyrocompassing. Always
     # present (default False) so the ToolError can branch without a KeyError.
     header["Periodic Reinit"] = bool(pp.get("periodic_reinit", False))
     codes = OrderedDict()
@@ -329,6 +329,17 @@ STRICT_TERMS = False
 
 
 @dataclass(frozen=True)
+class _Initialisation:
+    """One initialisation of a continuous gyro survey: the stations it holds
+    for (``start`` up to, not including, ``stop``) and the attitude (radians)
+    at which its stationary errors are taken."""
+    start: int
+    stop: int
+    inc: float
+    azi: float
+
+
+@dataclass(frozen=True)
 class DroppedTerm:
     """A tool-model term that could not be evaluated, and so contributed zero.
 
@@ -436,6 +447,20 @@ def _latitude_rad(survey, em) -> float:
             raise ValueError(msg)
         warnings.warn(msg, stacklevel=2)
     return np.radians(float(hdr.latitude))      # unused by this model
+
+
+#: The names by which a formula uses each magnetic reference value.
+_MAGNETIC_NAMES = {
+    "b_total": {"BField", "Bfield", "mtot"},
+    "dip": {"Dip", "dip"},
+    "declination": {"AzM", "AzMPrev", "azm"},
+}
+
+
+def is_field_strength(value) -> bool:
+    """Whether ``value`` can be a total magnetic field strength, in nT: a
+    finite number above zero."""
+    return value is not None and bool(np.isfinite(value)) and value > 0
 
 
 class ToolError:
@@ -553,7 +578,7 @@ class ToolError:
                 "carry an EOU. Re-solve with Connector(direct_only=True)."
             )
 
-        # SPE 90408 App. C box-11 periodic re-initialisation (opt-in, default
+        # Periodic re-gyrocompassing within a continuous run (opt-in, default
         # OFF, UNVALIDATED). ``self._min_D`` is the along-hole re-init spacing
         # in metres when ENABLED, else None -> every downstream caller (the
         # stationary-init carry + the continuous recurrence) takes the
@@ -589,6 +614,7 @@ class ToolError:
                     header=self.em['header'],
                     errors=self,
                 )
+        self._one_source_per_section()
 
         shape = (len(self.e.survey_rad), 3, 3)
         #: The first station's own attitude error over half its first leg, added
@@ -643,6 +669,35 @@ class ToolError:
         sr = np.array(self.e.survey_rad, dtype=float)
         sr[:, 2] -= float(getattr(self.e.survey.header, "convergence", 0.0) or 0.0)
         self.cov_HLAs = NEV_to_HLA(sr, self.cov_NEVs)
+
+    def _one_source_per_section(self):
+        """Replace each error that is independent between sections of the
+        survey (a gyro initialisation, and the random walk after it) by one
+        source per section, named ``"<code> [1]"``, ``"<code> [2]"`` and so on.
+
+        A source is then one error over the whole survey, as its vectors
+        ``e_NEV`` and ``sigma_e_NEV`` have it, for everything that reads them.
+        An error with one section keeps its name."""
+        errors = {}
+        for name, src in self.errors.items():
+            sections = getattr(src, "sections", None)
+            if sections is None or len(sections) < 2:
+                errors[name] = src
+                continue
+            for k, (start, stop) in enumerate(sections, 1):
+                e_DIA, e_NEV, e_NEV_star = (
+                    np.zeros_like(v) for v in (src.e_DIA, src.e_NEV, src.e_NEV_star))
+                for new, old in ((e_DIA, src.e_DIA), (e_NEV, src.e_NEV),
+                                 (e_NEV_star, src.e_NEV_star)):
+                    new[start:stop] = old[start:stop]
+                sigma = self.e._sigma_e_NEV_systematic(e_NEV, e_NEV_star)
+                code = f"{name} [{k}]"
+                errors[code] = type(src)(
+                    code, src.propagation, e_DIA,
+                    np.einsum('ni,nj->nij', e_DIA, e_DIA),
+                    e_NEV, e_NEV_star, sigma,
+                    np.einsum('ni,nj->nij', sigma, sigma))
+        self.errors = errors
 
     def _tie_station_cov(self, model):
         """The first station's own attitude error over half its first leg, as an
@@ -702,6 +757,39 @@ class ToolError:
 
         return self.func_dict[func](code, error, mag, propagation, **kwargs)
 
+    def _refuse_missing_magnetic_reference(self, code, term):
+        """Raise ``ValueError`` where a formula of ``term`` uses the field
+        strength, the dip or the magnetic azimuth and the survey header does
+        not have the value: it is a package default, or a field strength that
+        is not a positive number. Names reached through the model's
+        intermediate formulas count as used."""
+        names = set()
+        for key, text in term.items():
+            if isinstance(text, str) and key.endswith(
+                    ("_formula", "_singularity")):
+                names.update(re.findall(r"[A-Za-z_]\w*", text))
+        for interm in reversed(self.em.get("edm_intermediates", [])):
+            if interm["name"] in names:
+                names.update(
+                    re.findall(r"[A-Za-z_]\w*", str(interm["formula"])))
+        header = self.e.survey.header
+        source = getattr(header, "mag_source", None) or {}
+        missing = [
+            field for field, used in _MAGNETIC_NAMES.items()
+            if names & used and (
+                source.get(field) == "default"
+                or (field == "b_total"
+                    and not is_field_strength(header.b_total)))
+        ]
+        if missing:
+            raise ValueError(
+                f"Error term {code!r} uses the magnetic field and the survey "
+                f"header has no {', '.join(missing)}. Provide it on the "
+                "SurveyHeader (b_total in nT, above zero), or provide the "
+                "well's latitude, longitude and survey_date so it can be "
+                "looked up."
+            )
+
     def _call_interpreter(self, code, term, mag, propagation):
         """JSON-tool term evaluation via formula-string interpreter.
 
@@ -719,6 +807,10 @@ class ToolError:
         post; see welleng/errors/conformance.py output.
         """
         survey = self.e.survey
+        self._refuse_missing_magnetic_reference(code, term)
+        # nan where it is not known: a term that uses it was refused above
+        b_total = (float(survey.header.b_total)
+                   if is_field_strength(survey.header.b_total) else np.nan)
         n = len(survey.md)
         md = np.asarray(survey.md, dtype=float)
         inc = np.asarray(survey.inc_rad, dtype=float)
@@ -752,8 +844,8 @@ class ToolError:
             "Gfield": float(survey.header.G),
             "GField": float(survey.header.G),   # casing alias: some sheet formulas (ABIXY) use GField
             "Dip": float(survey.header.dip),
-            "BField": float(survey.header.b_total or 50000.0),
-            "Bfield": float(survey.header.b_total or 50000.0),   # casing alias: MFI formulas use Bfield
+            "BField": b_total,
+            "Bfield": b_total,   # casing alias: MFI formulas use Bfield
             "EarthRate": earth_rate,
             "Latitude": _latitude_rad(survey, self.em),
             "NoiseReductionFactor": nrf,
@@ -935,7 +1027,13 @@ class ToolError:
         hdr_ci = self.em.get("header", {}) if hasattr(self, "em") else {}
         init_inc = hdr_ci.get("XY Static Gyro End Inc")
         per_section_regime = init_inc is not None and float(init_inc) >= 0.0
-        if per_section_regime and term.get("carry_only"):
+        inits = self._initialisations(bindings)
+        if inits is not None:
+            # a random error of the initialisation is one error until the next
+            # one; the systematic ones stay correlated through the survey
+            if term.get("carry_only"):
+                carry_sections = [(i.start, i.stop) for i in inits]
+        elif per_section_regime and term.get("carry_only"):
             # D2 lever (default ON): GRN-INIT carried random init seed RSSs per
             # continuous section. ``_grninit_rss=False`` reverts to one fully-
             # correlated cumsum across the whole well.
@@ -1032,12 +1130,14 @@ class ToolError:
         continuous start-inc follows Table 11 note 3. Both modes propagate
         systematically within an initialisation section (Table 6/7 mode = S).
 
-        SPE 90408 App. C box-11 periodic re-init (opt-in/UNVALIDATED, gated on
-        ``self._min_D`` -- see ``_resolve_periodic_reinit``): when enabled, the
-        accumulation ALSO resets to zero every ``min_D`` along-hole WITHIN an
-        uninterrupted continuous run, starting a fresh independent ~min_D
-        segment to bound drift. ``self._min_D is None`` (the default) takes the
-        byte-identical validated path.
+        Where the tool model gives an initialisation inclination of its own
+        (``_initialisations``), the accumulation starts at each initialisation
+        instead, and a term outside its inclination window keeps its value
+        until the next one (SPE 90408 App. C box 12).
+
+        Opt-in periodic re-gyrocompassing (UNVALIDATED, ``self._min_D``, see
+        ``_resolve_periodic_reinit``) ALSO resets the accumulation every
+        ``min_D`` along-hole within an uninterrupted continuous run.
         """
 
         var, mode = recur
@@ -1085,7 +1185,7 @@ class ToolError:
         # earth rate, NRF, ... already live in `bindings`).
         base = {k: v for k, v in bindings.items() if np.isscalar(v)}
 
-        # SPE 90408 App. C box-11 periodic re-init (opt-in/unvalidated). When
+        # Periodic re-gyrocompassing (opt-in/unvalidated). When
         # disabled (the default) ``min_D`` is None -> the reset branch never
         # fires and the accumulation is byte-identical to the validated path.
         min_D = getattr(self, "_min_D", None)
@@ -1093,8 +1193,20 @@ class ToolError:
         state = 0.0
         states = np.zeros(n)
         seg_start = None  # along-hole MD where the current active segment began
+        inits = self._initialisations(bindings)
+        if inits is not None:
+            continuous = np.zeros(n, dtype=bool)
+            for i in inits:
+                continuous[i.start:i.stop] = True
+            starts = {i.start for i in inits}
         for k in range(1, n):
-            if zoned:
+            if inits is not None:
+                if k in starts or not continuous[k]:
+                    state = 0.0
+                active = continuous[k] and (
+                    (lo <= 0.0 or inc_deg[k] > lo) and inc_deg[k] <= hi)
+                frozen = bool(continuous[k])
+            elif zoned:
                 active = lo <= inc_deg[k] <= hi
                 frozen = carry and inc_deg[k] > hi
             else:
@@ -1104,7 +1216,7 @@ class ToolError:
                 if seg_start is None:
                     seg_start = float(md[k - 1])
                 if min_D is not None and md[k] - seg_start >= min_D:
-                    # box 11: re-gyrocompass here -> the continuous drift /
+                    # re-gyrocompass here -> the continuous drift /
                     # random-walk accumulation restarts from zero at the start
                     # of a fresh independent ~min_D section.
                     state = 0.0
@@ -1123,9 +1235,9 @@ class ToolError:
                 })
                 state = float(evaluate_formula(formula, step_ns))
             elif frozen:
-                # above the window: preserve the handed-off value (box 12), but
-                # END the current active run so a later re-entry into the zone
-                # starts a fresh box-11 segment (its min_D is measured from the
+                # outside the window: preserve the handed-off value (box 12),
+                # but END the current active run so a later re-entry into the
+                # zone starts a fresh segment (its min_D is measured from the
                 # re-entry, not across the frozen gap).
                 seg_start = None
             else:
@@ -1157,20 +1269,14 @@ class ToolError:
         # stationary gate crossings (same boundary the GRN-INIT carry uses). A
         # single section reduces to the standard outer product, so monotonic /
         # single-section wells (Well #1/#2) are bit-identical.
-        # Default scope is GXY-GRW only (the XY continuous random walk) per the
-        # ISCWSA fix; the Z continuous random walk (Z-GRW) is left fully
-        # correlated by default (its re-randomisation is unvalidated and makes
-        # the Well #3 inc=110 EE marginally worse -- see the sweep). Override
-        # via ``_rw_rss_vars`` = a set of recurrence-var names to RSS (an empty
-        # set => fully correlated; include 'Z_Gyro_Random_Walk' to RSS Z too).
+        # This holds for every random walk, the z gyro's too (SPE 90408-PA,
+        # "Implementation Experiences and Hints").
         sections = None
         if mode == "random_walk":
-            rss_vars = getattr(self, "_rw_rss_vars", None)
-            if rss_vars is None:
-                rss_vars = {"XY_Gyro_Random_Walk"}
-            apply_rss = var in rss_vars
             init_inc = hdr.get("XY Static Gyro End Inc")
-            if apply_rss and init_inc is not None and float(init_inc) >= 0.0:
+            if inits is not None:
+                sections = [(i.start, i.stop) for i in inits]
+            elif init_inc is not None and float(init_inc) >= 0.0:
                 sections = self._continuous_sections(
                     inc_deg, np.degrees(float(init_inc))
                 )
@@ -1209,9 +1315,17 @@ class ToolError:
         the great circle yields the correct gate azimuth (e.g. 283 deg on Well
         #3's rebuild, not the vertical placeholder), then RE-EVALUATE the term's
         weight formulas at (gate inc, gate azi)."""
+        gate_rad = np.radians(gate)
+        return self._weight_at(
+            term, bindings, gate_rad,
+            self._azimuth_at(bindings, start, gate_rad))
+
+    @staticmethod
+    def _azimuth_at(bindings, start, gate_rad):
+        """Azimuth (radians) where the arc from station ``start - 1`` to
+        ``start`` first reaches the inclination ``gate_rad``."""
         inc_rad = np.asarray(bindings["Inc"], dtype=float)
         azi_rad = np.asarray(bindings["AzT"], dtype=float)
-        gate_rad = np.radians(gate)
         ia, ib = inc_rad[start - 1], inc_rad[start]
         aa, ab = azi_rad[start - 1], azi_rad[start]
         va = np.array([np.sin(ia) * np.cos(aa), np.sin(ia) * np.sin(aa),
@@ -1234,14 +1348,19 @@ class ToolError:
                 d = 0.0 if abs(va[2] - target_v) <= abs(vb[2] - target_v) else omega
             g = _arc_geometry(va, vb, omega, omega, d)
             vg = _arc_tangent(va, vb, *g)
-        gate_azi = float(np.arctan2(vg[1], vg[0]))
+        return float(np.arctan2(vg[1], vg[0]))
+
+    @staticmethod
+    def _weight_at(term, bindings, inc, azi):
+        """A term's depth, inclination and azimuth weights at one attitude
+        (radians, azimuth from true north)."""
         scal = {k: v for k, v in bindings.items() if np.isscalar(v)}
         scal.update({
-            "Inc": gate_rad, "IncPrev": gate_rad,
-            "AzT": gate_azi, "AzTPrev": gate_azi,
-            "Az": gate_azi, "AzPrev": gate_azi,
-            "AzM": gate_azi, "AzMPrev": gate_azi,
-            "k": 1.0,                          # gate inc < 90 deg => k = +1
+            "Inc": inc, "IncPrev": inc,
+            "AzT": azi, "AzTPrev": azi,
+            "Az": azi, "AzPrev": azi,
+            "AzM": azi, "AzMPrev": azi,
+            "k": 1.0 if inc <= np.pi / 2 else -1.0,
         })
         d = float(evaluate_formula(term["depth_formula"], scal))
         i = float(evaluate_formula(term["inclination_formula"], scal))
@@ -1269,18 +1388,17 @@ class ToolError:
         (``below='live'``, ``carry_above_max``) or zero (``below='zero'``,
         ``carry_only`` init seed).
 
-        Note (SPE 90408 App. C box-11 periodic re-init): box 11 deliberately
-        does NOT touch this carry. The stationary-init weights it carries
+        Note: the opt-in periodic re-gyrocompassing does NOT touch this carry. The stationary-init weights it carries
         (e.g. ``Tan(Inc)``, ``1/Cos(Inc)`` -- GD4/GB1/GMIS/GSF) DIVERGE at high
         inclination, which is exactly why the carry freezes them at the gate
         value rather than evaluating them live above it. Re-gyrocompassing
         mid-run at the (high-inc) current station would evaluate ``Tan(90deg)``
         / ``1/Cos(90deg)`` -> non-finite. The per-section gyrocompass-init
-        magnitude is therefore preserved at the gate value; box 11's finite,
+        magnitude is therefore preserved at the gate value; the finite,
         drift-bounding effect lives entirely in the continuous recurrence reset
         (``_call_interpreter_recurrence``). The inter-section de-correlation of
-        the carried init is intentionally not modelled (the box-11 caveat
-        covers it -- see ``_resolve_periodic_reinit``).
+        the carried init is intentionally not modelled (see
+        ``_resolve_periodic_reinit``).
         """
         # D4 lever -- carry azimuth/interpolation across the up-crossing:
         #   'slerp'      (default): great-circle interp of the survey direction
@@ -1367,6 +1485,15 @@ class ToolError:
         hdr = self.em.get("header", {}) if hasattr(self, "em") else {}
         init_inc = hdr.get("XY Static Gyro End Inc")
         per_section = init_inc is not None and float(init_inc) >= 0.0
+        inits = (self._initialisations(bindings)
+                 if bindings is not None else None)
+        if inits is not None and (
+                term.get("carry_only") or term.get("carry_above_max")):
+            out = np.zeros_like(dpde) if term.get("carry_only") else dpde.copy()
+            for i in inits:
+                out[i.start:i.stop] = self._weight_at(
+                    term, bindings, i.inc, i.azi)
+            return out
         out = dpde.copy()
         if term.get("carry_only"):
             gate = lo
@@ -1395,30 +1522,100 @@ class ToolError:
         out[~active] = 0.0
         return out
 
+    def _initialisations(self, bindings):
+        """Where a continuous gyro survey is initialised along the well, by the
+        flow chart of SPE 90408-MS (Torkildsen et al. 2004), Fig. C1 boxes 2
+        to 12, with box 11 as corrected in SPE 90408-PA (2008), p. 11.
+
+        It applies to a tool model whose ``parameters`` give an initialisation
+        inclination (``init_inc``, radians) beside the end of the stationary
+        range (``xy_static_gyro_end_inc``), which Table 11 of the paper lists
+        as two inputs. Such a tool can be in continuous mode below the
+        inclination at which it initialises. Without ``init_inc`` the two are
+        one (note 3 of that table): dropping below it puts the tool back in
+        stationary mode, which ends the initialisation, so the minimum
+        distance has no part in it, and this returns ``None``.
+
+        A continuous survey keeps its initialisation while the inclination is
+        above ``init_inc`` OR the distance from the last initialisation is less
+        than ``min_dist_between_initialisations`` (metres), and starts afresh
+        at the first station where neither holds. The distance is counted from
+        the station of the last initialisation: the first one of the survey,
+        where the survey starts in continuous mode.
+
+        The stationary terms are taken at ``init_inc`` and the azimuth listed
+        for that station, also where the station is vertical. With these rules
+        the published covariances of Example Model #4 are met on all three
+        ISCWSA wells (``tests/test_spe90408_appendix_e.py``).
+
+        Returns a list of ``_Initialisation``, one per initialisation, or
+        ``None`` where the tool model gives no ``init_inc``.
+        """
+        hdr = self.em.get("header", {}) if hasattr(self, "em") else {}
+        init_inc = hdr.get("Initialisation Inc")
+        if init_inc is None:
+            return None
+        end_inc = hdr.get("XY Static Gyro End Inc")
+        min_d = hdr.get("Min Dist Between Initialisations")
+        missing = [name for name, v in (
+            ("xy_static_gyro_end_inc", end_inc),
+            ("min_dist_between_initialisations", min_d)) if v is None]
+        if missing:
+            raise ValueError(
+                "the tool model gives an initialisation inclination "
+                f"(init_inc) but not {' or '.join(missing)}, which decide "
+                "where the survey is initialised again."
+            )
+        init_inc, end_inc, min_d = float(init_inc), float(end_inc), float(min_d)
+        if not 0.0 <= end_inc <= init_inc:
+            raise ValueError(
+                f"init_inc ({init_inc:g} rad) must be at or above "
+                f"xy_static_gyro_end_inc ({end_inc:g} rad), itself at least 0: "
+                "an initialisation below the end of the stationary range is "
+                "not modelled."
+            )
+        md, inc, azi = (np.asarray(bindings[k], dtype=float)
+                        for k in ("MD", "Inc", "AzT"))
+        found = []          # [first station, depth, inclination, azimuth, end]
+        initialised = False
+        for i in range(len(md)):
+            if end_inc > 0.0 and inc[i] <= end_inc:       # stationary (box 3)
+                initialised = False
+                continue
+            if not initialised:                           # boxes 5 to 9
+                if inc[i] <= init_inc:
+                    found.append([i, md[i], init_inc, azi[i], i])
+                elif i == 0:
+                    found.append([i, md[i], inc[i], azi[i], i])
+                else:
+                    # the station above is stationary: initialised on the leg
+                    found.append([i, md[i - 1], init_inc,
+                                  self._azimuth_at(bindings, i, init_inc), i])
+                initialised = True
+            elif inc[i] <= init_inc and md[i] >= found[-1][1] + min_d:
+                found.append([i, md[i], init_inc, azi[i], i])        # box 11
+            found[-1][4] = i + 1
+        return [_Initialisation(f[0], f[4], f[2], f[3]) for f in found]
+
     def _resolve_periodic_reinit(self):
-        """Resolve the (opt-in, default-OFF) SPE 90408 App. C box-11 periodic
-        re-initialisation config and emit the appropriate one-shot advisory.
+        """Resolve the opt-in, default-OFF periodic re-gyrocompassing.
 
-        Box 11 of the gyro implementation flow chart (Fig C1) re-initialises a
-        continuous survey every ``min_D`` along-hole -- splitting an
-        uninterrupted continuous run into consecutive ~min_D sections, each
-        gyrocompassed independently, to bound the drift/random-walk growth.
-        This is the author's recommendation (Ekseth); it is **unvalidatable**
-        -- no published SPE 90408 reference tabulates a result computed WITH a
-        genuine within-run re-init, so the ON path cannot be checked against an
-        absolute reference (the validated engine is the OFF path).
+        Some gyros are stopped deeper in the hole to gyrocompass again, which
+        resets the uncertainty of the continuous survey (Definition of the
+        ISCWSA Error Model Rev 5.13, section 7.3, point 12). This switch
+        approximates that practice: it splits an uninterrupted continuous run
+        into sections of ``min_D`` along-hole and restarts the drift and the
+        random walk at each. It does not add the errors of the new
+        gyrocompassing, so it can UNDERSTATE the uncertainty, and no published
+        result exists to check it against.
 
-        Returns ``min_D`` (metres) when the feature is ENABLED, else ``None``
-        (-> the carry + recurrence take the byte-identical validated path).
-        All paths warn-and-continue (RuntimeWarning, never fatal):
+        It is not the rule of SPE 90408 for the minimum distance between
+        initialisations. By that rule a survey above its initialisation
+        inclination keeps its initialisation whatever the distance (box 11 as
+        corrected in SPE 90408-PA); see ``_initialisations``.
 
-          - ON (``periodic_reinit`` true) + usable min_D -> experimental,
-            unverifiable warning; returns min_D (feature applied).
-          - ON but no positive min_D -> no-op warning; returns None.
-          - OFF + a continuous section longer than min_D actually occurs ->
-            advisory pointing at the switch (drift/RW may be over-estimated);
-            returns None. Output is UNCHANGED -- detection/warning only.
-          - OFF + no min_D / no long section -> silent; returns None.
+        Returns ``min_D`` (metres) when the switch is on, else ``None``. On
+        with no positive ``min_D``, it warns and does nothing.
         """
         import warnings
         hdr = self.em.get("header", {}) if hasattr(self, "em") else {}
@@ -1444,56 +1641,16 @@ class ToolError:
                 )
                 return None
             warnings.warn(
-                "periodic re-initialisation (min_D, SPE 90408 App. C box 11) "
-                "is ENABLED: this is a theoretical model (author's "
-                "recommendation, Ekseth) NOT validated against any published "
-                "reference -- results are unverifiable.",
+                "periodic re-initialisation is ENABLED: the drift and the "
+                "random walk restart every min_dist_between_initialisations, "
+                "without the errors of a new gyrocompassing, so the "
+                "uncertainty can be UNDERSTATED. No published reference "
+                "exists: the results are unverifiable.",
                 RuntimeWarning,
             )
             return min_D
 
-        # Default OFF. Validated output is returned UNCHANGED; only warn if the
-        # survey actually enters the regime box 11 would govern.
-        if min_D is not None and self._continuous_section_exceeds(min_D):
-            warnings.warn(
-                f"continuous-gyro section exceeds min_D={min_D:g} m without "
-                f"re-initialisation: drift/random-walk may be OVER-estimated "
-                f"in this regime (periodic re-init, SPE 90408 App. C box 11, "
-                f"is not applied by default). To model it, enable the "
-                f"experimental `periodic_reinit` flag -- note its results are "
-                f"theoretical (author's recommendation, Ekseth) and "
-                f"unvalidated against any published reference.",
-                RuntimeWarning,
-            )
         return None
-
-    def _continuous_section_exceeds(self, min_D):
-        """True if any continuous-gyro section spans >= ``min_D`` along-hole.
-
-        A continuous section is a maximal run of stations above the static-gyro
-        inclination gate (``XY Static Gyro End Inc``); a missing/negative gate
-        means the tool runs continuous from the first station (one section).
-        Detection only -- never changes any output (used by the default-OFF
-        advisory in ``_resolve_periodic_reinit``)."""
-        try:
-            survey = self.e.survey
-            md = np.asarray(survey.md, dtype=float)
-            inc = np.asarray(survey.inc_rad, dtype=float)
-        except Exception:
-            return False
-        hdr = self.em.get("header", {}) if hasattr(self, "em") else {}
-        gate = hdr.get("XY Static Gyro End Inc")
-        gate = -np.inf if gate is None else float(gate)
-        longest = 0.0
-        start = None
-        for k in range(len(md)):
-            if inc[k] > gate:
-                if start is None:
-                    start = md[k]
-                longest = max(longest, md[k] - start)
-            else:
-                start = None
-        return longest >= min_D
 
     def _call_interpreter_singularity(self, e_DIA, term, bindings, sigma):
         """Build e_NEV / e_NEV_star with vertical-hole singularity substitution.

@@ -325,39 +325,28 @@ def test_scene_direct_root_preferred_over_a_loop(seed):
     )
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "KNOWN GAP, same class as the L=100/R=1719 case above and MUCH broader than "
-    "the anchored grid suggested. Over 300 scene-realistic near-straight pairs "
-    "(any attitude, any scene position, 20-150 m throw, <=2.5 deg tangent "
-    "change, <=5 m lateral) the long-way rate is 47.0% at DLS 3 (28.7% at DLS 6, "
-    "17.3% at DLS 10), worst md/L 167x. These are a planner's ordinary local "
-    "connections, so the residual-vs-bound gap is not a corner case. Contrast "
-    "a consumer's 400-pair battery at R/L ~ 0.5-2.9, where an 87.8% loop "
-    "rate is GENUINE geometry and unchanged by 9e103bb: loops are real in tight "
-    "geometry and largely artefact in near-straight geometry. Fix is the joint "
-    "Newton polish of (beta, alpha1, alpha2) noted above."
-))
-def test_near_straight_scene_loop_rate_is_low():
-    """Long-way solutions should be rare when the poses are nearly collinear."""
-    rng = np.random.default_rng(7)
-    R = np.degrees(30.0) / 3.0
-    solved = loops = 0
-    for _ in range(300):
+@pytest.mark.parametrize("dls", [3.0, 6.0, 10.0])
+def test_near_straight_pairs_loop_only_where_nothing_direct_exists(dls):
+    """A few metres aside over 20 to 150 m is often out of reach of two arcs of
+    180 degrees or less: about half of these pairs at 3 deg/30 m. Checked
+    against a search for paths that uses no equation of the solver."""
+    from test_solve_clc_every_path import _paths_by_newton
+
+    rng, starts = np.random.default_rng(7), np.random.default_rng(1)
+    R = np.degrees(30.0) / dls
+    loops = 0
+    for _ in range(60):
         p1, v1, p4, v4 = _scene_case(rng)
-        try:
-            sol = solve_clc(p1, v1, p4, v4, R, R)
-        except Exception:
+        sol = solve_clc(p1, v1, p4, v4, R, R)
+        assert sol is not None
+        if _is_direct(sol):
             continue
-        if sol is None:
-            continue
-        solved += 1
-        if not _is_direct(sol):
-            loops += 1
-    assert solved > 200
-    assert loops / solved < 0.05, (
-        f"{loops}/{solved} ({100 * loops / solved:.1f}%) near-straight scene "
-        "pairs returned a long-way solution"
-    )
+        loops += 1
+        v1, v4 = v1 / np.linalg.norm(v1), v4 / np.linalg.norm(v4)
+        found, _ = _paths_by_newton(v1, v4, p4 - p1, R, R, starts)
+        assert found
+        assert not any(max(a1, a2) <= np.pi for _, a1, a2 in found)
+    assert loops > 5
 
 
 def test_closure_residuals_are_machine_precise_at_the_median():

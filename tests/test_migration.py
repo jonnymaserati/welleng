@@ -512,11 +512,11 @@ if __name__ == "__main__":
 #   MW 10 ppg, vertical TVD 10000 ft, annular capacity 0.0459 bbl/ft,
 #   influx 5 bbl -> 108.9 ft gas column, gas gradient 0.1 psi/ft, SIDP 200 psi.
 # Ideal gas (Z=1, isothermal), bubble at bottom:
-#   SIDP = 200.00, SICP = 245.87 (at welleng's native g=0.0521).
-# A hand-calc at the commonly rounded g=0.052 gives 200.00 / 245.75; the 0.12 psi
+#   SIDP = 200.00, SICP = 200 + (0.0519481 * 10 - 0.1) * 108.93 = 245.69.
+# A hand-calc at the commonly rounded g=0.052 gives 200.00 / 245.75; the 0.06 psi
 # is purely that gravitational-constant rounding, not a modelling difference.
 def test_ideal_sidp_sicp_bubble_at_bottom():
-    G = G_PSI_PER_PPG_FT                       # 0.0521
+    G = G_PSI_PER_PPG_FT
     MW, TVD, CAP, INFLUX, GGRAD = 10.0, 10000.0, 0.0459, 5.0, 0.1
     bhp = 200.0 + G * MW * TVD                 # BHP consistent with SIDP=200
     rho_gas = GGRAD / G                        # 0.1 psi/ft gas gradient -> ppg
@@ -532,7 +532,7 @@ def test_ideal_sidp_sicp_bubble_at_bottom():
     bottom = res.steps[0]                       # march starts with the bubble at TD
     assert bottom.gas_length_ft == pytest.approx(108.9, abs=0.5)
     assert bottom.sidp_psi == pytest.approx(200.00, abs=0.05)
-    assert bottom.sicp_psi == pytest.approx(245.87, abs=0.1)   # 245.75 @ g=0.052
+    assert bottom.sicp_psi == pytest.approx(245.69, abs=0.02)   # 245.75 @ g=0.052
     # the ideal single-bubble identity SICP = SIDP + (g_mud - g_gas)*h_gas
     assert bottom.sicp_psi == pytest.approx(
         200.0 + (G * MW - GGRAD) * bottom.gas_length_ft, abs=0.05)

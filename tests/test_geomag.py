@@ -1,4 +1,5 @@
 """Offline WMM validation against NOAA's official WMM2025 test values."""
+import datetime
 import os
 
 import numpy as np
@@ -146,8 +147,9 @@ def test_bundled_wmm_not_expired():
 def _erd_survey(lat=71.0, lon=25.0, reach_n=5000.0, reach_e=3000.0, tvd=3500.0):
     import welleng as we
     n = 200
-    md = np.linspace(0, np.hypot(reach_n, reach_e) + tvd, n)
-    inc = np.clip(np.linspace(0, 88, n), 0, 90)
+    md = np.linspace(  # grid-lint: ok made-up stations
+        0, np.hypot(reach_n, reach_e) + tvd, n)
+    inc = np.linspace(0, 88, n)  # grid-lint: ok made-up stations
     azi = np.full(n, np.degrees(np.arctan2(reach_e, reach_n)))
     sh = we.survey.SurveyHeader(
         name="erd", azi_reference="grid", latitude=lat, longitude=lon,
@@ -203,3 +205,19 @@ def test_field_along_survey_typical_well_negligible():
     s = _erd_survey(lat=58.44, lon=1.89, reach_n=600.0, reach_e=300.0, tvd=2500.0)
     sf = field_along_survey(s)
     assert abs(sf.d_declination).max() < 0.01       # < 0.01 deg -> not worth it here
+
+
+@pytest.mark.parametrize("date, sent", [
+    (2015.0, "2015-01-01"),
+    (2015.5, "2015-07-02"),
+    (np.float64(2016.0 + 59.0 / 366.0), "2016-02-29"),
+    (2015.9999, "2015-12-31"),
+    (2015, "2015-01-01"),
+    ("2015-07-02", "2015-07-02"),
+    (datetime.datetime(2015, 7, 2, 13, 30), "2015-07-02"),
+])
+def test_the_service_is_sent_a_calendar_date(date, sent):
+    """It answers 400 "Badly formatted date" to a decimal year."""
+    from welleng.geomag import _build_url
+
+    assert f"date={sent}" in _build_url(60.0, 3.0, 0.0, date, "igrf").split("&")

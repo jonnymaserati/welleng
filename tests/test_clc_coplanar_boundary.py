@@ -101,7 +101,7 @@ def test_forward_accepts_every_exactly_coplanar_triple():
     """
     from welleng.sawaryn_analytical import forward
 
-    grid = np.radians(np.linspace(1.0, 120.0, 240))
+    grid = np.radians(np.linspace(1.0, 120.0, 240))  # grid-lint: ok angles to try
     rejected = [
         (a1, a2)
         for a1 in grid
@@ -112,16 +112,6 @@ def test_forward_accepts_every_exactly_coplanar_triple():
         f"{len(rejected)} coplanar triples refused, e.g. {rejected[:5]}")
 
 
-@pytest.mark.xfail(
-    reason="OPEN: near-straight regime (turn < ~1 deg with R/L >> 1). Eq 34's "
-           "biquadratic loses the true beta root to cancellation in K, so the "
-           "solver returns a long-way arc instead. TWO consumer-visible faces, "
-           "which need different detection: ungated it is a CORKSCREW (true md "
-           "404.4, returned 3556); under direct_only=True the loop is refused "
-           "and it surfaces as a false 'unreachable' None. "
-           "Pre-existing; not the coplanar-boundary defect this module covers.",
-    strict=True,
-)
 def test_near_straight_boundary_leg():
     R, a1, hold = 500.0, np.radians(0.5), 400.0
     s = solve_clc(*_single_arc_then_hold(R, a1, hold, 0.0), R)

@@ -11,7 +11,7 @@ of the perpendicular from ``p1`` to the line, ``s = k + eps4`` with
     psi2 = h2 + s**2                 h2 = |(p0 - p1) x t4|**2
     eta1 = m + mu*s                  m  = (p0 - p1).(t1 - mu*t4)
 
-so the constant coefficient ``c0`` of the corrected Eq. 15 (unnormalised, a
+so the constant coefficient ``c0`` of Eq. 15 (unnormalised, a
 homogeneous polynomial of degree 10 in lengths) is an exact polynomial in ``s``.
 Its coefficients are expanded here in ``(m, h2, w, R1, R2)`` with ``w = 1 - mu``
 and written nested in ``w``.

@@ -71,7 +71,7 @@ Units (oilfield)
 ----------------
 Depths TVD [ft]; densities [ppg]; pressures [psi]; temperature [degR]; annular
 capacity [bbl/ft]; gas volume [bbl]. Gravitational constant
-g = 0.0521 psi.ppg^-1.ft^-1.
+g = 0.0519481 psi.ppg^-1.ft^-1 (standard gravity).
 """
 
 from __future__ import annotations
@@ -83,6 +83,8 @@ import numpy as np
 import warnings
 
 from scipy.optimize import brentq
+
+from welleng.units import PSI_PER_PPG_PER_FT
 
 try:  # package-relative import (brief spec: from .gas_z import ...)
     from .gas_z import (hall_yarborough_z, hall_yarborough_z_and_y, gas_density_ppg,
@@ -96,12 +98,13 @@ except ImportError:  # flat-script / pytest-from-directory execution
 # --- Constant (public, oilfield units) --------------------------------------
 # THE ppg -> psi/ft CONSTANT FOR THIS SUBPACKAGE -- single source of truth.
 # `core` and `analytical` both import it from here; do not redeclare it.
-# Deliberately 0.0521, the industry convention, NOT `units.PSI_PER_PPG_PER_FT`
-# (0.0519481, exact from standard gravity) and NOT `nogepa.NOGEPA_G` (0.052, which
-# that standard mandates for its own formula). The three differ by ~0.3%. It divides
-# out of a kick tolerance expressed in equivalent mud weights, but NOT out of an
-# absolute pressure or gradient -- see `ppg_to_gradient` and MAASP.
-G_PSI_PER_PPG_FT = 0.0521  # gravitational constant g [psi.ppg^-1.ft^-1]
+# Exact from standard gravity, 0.0519481. Up to welleng 0.31.3 it was 0.0521, the
+# figure SPE-208788-PA works with, which weighs every column 0.29% heavy; the
+# frozen `core.MODEL_REVISIONS` keep it. `nogepa.NOGEPA_G` (0.052) is mandated by
+# that standard for its own formula. The constant divides out of a kick tolerance
+# expressed in equivalent mud weights, but NOT out of an absolute pressure or
+# gradient -- see `ppg_to_gradient` and MAASP.
+G_PSI_PER_PPG_FT = PSI_PER_PPG_PER_FT  # [psi.ppg^-1.ft^-1]
 P_ATM_PSI = 14.7           # atmospheric pressure [psi]: gauge + P_ATM_PSI in the gas law
 
 # Below this pressure the Hall-Yarborough correlation leaves its validity band
@@ -263,9 +266,10 @@ def ppg_to_gradient(rho_ppg: Union[float, np.ndarray]) -> Union[float, np.ndarra
     The field-unit form carries ``g`` folded into a ppg->psi/ft factor, and there
     are **three** in circulation which differ by ~0.3%::
 
-        0.05210    G_PSI_PER_PPG_FT  -- what THIS engine weights columns with
+        0.0519481  G_PSI_PER_PPG_FT  -- what THIS engine weights columns with;
+                                        exact, from standard gravity
         0.05200    NOGEPA_G          -- the mandated NOGEPA-50 constant
-        0.0519481  units.PSI_PER_PPG_PER_FT -- exact, from standard gravity
+        0.05210    SPE-208788-PA, and this engine up to welleng 0.31.3
 
     **This function deliberately uses the ENGINE's constant.** A gradient reported
     with any other one does not reproduce the column weight the engine actually

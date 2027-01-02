@@ -11,7 +11,9 @@
     "inc_max": 150,
     "noise_reduction_factor": 1.0,
     "gxy_running_speed": 2160,
-    "xy_static_gyro_end_inc": 0.05235987756
+    "xy_static_gyro_end_inc": 0.0,
+    "init_inc": 0.05235987755982989,
+    "min_dist_between_initialisations": 2500
   },
   "terms": [
     {
@@ -58,7 +60,7 @@
       "depth_formula": "0",
       "inclination_formula": "0",
       "azimuth_formula": "Sin(AzT) / (EarthRate * Cos(Latitude) * Cos(Inc))",
-      "inc_max_deg": 3,
+      "inc_max_deg": 0,
       "carry_above_max": true
     },
     {
@@ -69,7 +71,7 @@
       "depth_formula": "0",
       "inclination_formula": "0",
       "azimuth_formula": "Cos(AzT) / (EarthRate * Cos(Latitude))",
-      "inc_max_deg": 3,
+      "inc_max_deg": 0,
       "carry_above_max": true
     },
     {
@@ -80,7 +82,7 @@
       "depth_formula": "0",
       "inclination_formula": "0",
       "azimuth_formula": "Cos(AzT) * Sin(Inc) / (EarthRate * Cos(Latitude))",
-      "inc_max_deg": 3,
+      "inc_max_deg": 0,
       "carry_above_max": true
     },
     {
@@ -91,7 +93,7 @@
       "depth_formula": "0",
       "inclination_formula": "0",
       "azimuth_formula": "Cos(AzT) * Cos(Inc) / (EarthRate * Cos(Latitude))",
-      "inc_max_deg": 3,
+      "inc_max_deg": 0,
       "carry_above_max": true
     },
     {
@@ -102,7 +104,7 @@
       "depth_formula": "0",
       "inclination_formula": "0",
       "azimuth_formula": "Sin(AzT) / (EarthRate * Cos(Latitude))",
-      "inc_max_deg": 3,
+      "inc_max_deg": 0,
       "carry_above_max": true
     },
     {
@@ -113,7 +115,7 @@
       "depth_formula": "0",
       "inclination_formula": "0",
       "azimuth_formula": "Sin(AzT) * Tan(Inc) / (EarthRate * Cos(Latitude))",
-      "inc_max_deg": 3,
+      "inc_max_deg": 0,
       "carry_above_max": true
     },
     {
@@ -124,7 +126,7 @@
       "depth_formula": "0",
       "inclination_formula": "0",
       "azimuth_formula": "Tan(Latitude) * Sin(AzT) * Tan(Inc)",
-      "inc_max_deg": 3,
+      "inc_max_deg": 0,
       "carry_above_max": true
     },
     {
@@ -135,7 +137,7 @@
       "depth_formula": "0",
       "inclination_formula": "0",
       "azimuth_formula": "1 / (Cos(Latitude) * Cos(Inc))",
-      "inc_max_deg": 3,
+      "inc_max_deg": 0,
       "carry_above_max": true
     },
     {
@@ -146,7 +148,7 @@
       "depth_formula": "0",
       "inclination_formula": "0",
       "azimuth_formula": "Sqr(1 - Cos(AzT) ^ 2 * Sin(Inc) ^ 2) / (EarthRate * Cos(Latitude) * Cos(Inc))",
-      "inc_max_deg": 3
+      "inc_max_deg": 0
     },
     {
       "name": "GRN-INIT",
@@ -156,7 +158,7 @@
       "depth_formula": "0",
       "inclination_formula": "0",
       "azimuth_formula": "NoiseReductionFactor * Sqr(1 - Cos(AzT) ^ 2 * Sin(Inc) ^ 2) / (EarthRate * Cos(Latitude) * Cos(Inc))",
-      "inc_min_deg": 3,
+      "inc_min_deg": 0,
       "carry_only": true
     },
     {

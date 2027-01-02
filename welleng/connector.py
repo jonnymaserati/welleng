@@ -18,7 +18,7 @@ from numpy.typing import ArrayLike
 from .node import Node, get_node_params
 from .sawaryn_analytical import max_radius, solve_clc
 from .utils import (
-    dls_from_radius, get_angles,
+    get_angles,
     VERTICAL_TOL, arc_step, get_dogleg, get_nev, get_rf, get_vec, radius_from_dls
 )
 
@@ -100,17 +100,17 @@ class Connector:
         Length of the hold (tangent) section between the two
         arcs.
     dls : float
-        Dogleg severity of the first arc (radians per unit
-        length).
+        Dogleg severity of the first arc, in degrees per 30 m, or
+        per 100 ft where ``unit='feet'``: the units of the argument
+        ``dls_design``, not of the attribute of that name below.
     dls2 : float
-        Dogleg severity of the second arc (radians per unit
-        length).
+        Dogleg severity of the second arc, in the units of ``dls``.
     dls_design : float
-        Design DLS constraint for the first arc (radians per
-        unit length).
+        Design DLS constraint for the first arc, in radians per
+        30 m (or per 100 ft). The argument is in degrees.
     dls_design2 : float
-        Design DLS constraint for the second arc (radians per
-        unit length).
+        Design DLS constraint for the second arc, in radians per
+        30 m (or per 100 ft). The argument is in degrees.
     radius_design : float
         Design turn radius derived from dls_design.
     radius_design2 : float
@@ -220,7 +220,11 @@ class Connector:
             Start measured depth.
         dls_design : float
             Design DLS for the first curve section in
-            deg/30m (meters) or deg/100ft (feet).
+            deg/30m (meters) or deg/100ft (feet). Where one arc to the
+            target needs more than this, the tighter arc is returned with a
+            ``UserWarning``; its radius is ``radius_critical``. ``None`` (or a
+            value of 1e-5 or less) asks for the least curvature, without the
+            warning.
         dls_design2 : float or None
             Design DLS for the second curve section. Defaults
             to dls_design if None.
@@ -556,7 +560,7 @@ class Connector:
         self.md2 = self.md1 + abs(self.dist_curve)
         self.md_target = self.md2 + self.tangent_length
         self.vec2 = self.vec_target
-        self.dls = np.degrees(self.dogleg) / abs(self.dist_curve) * 30
+        self.dls = np.degrees(self.denom / self.radius_design)
 
     def _min_curve_to_target(self) -> None:
         (
@@ -578,7 +582,8 @@ class Connector:
         )
         self._get_angles_target()
         self._get_md_target()
-        self.dls = np.degrees(self.dogleg) / self.dist_curve * 30
+        self.dls = np.degrees(
+            self.denom / min(self.radius_design, self.radius_critical))
 
     def _use_method(self) -> None:
         if self.method == 'hold':
@@ -623,10 +628,37 @@ class Connector:
                     self.method = 'min_curve_to_target'
                     self._min_curve_to_target()
 
+        self._warn_if_tighter_than_design()
+
         if self.direct_only:
             self._assert_direct()
         else:
             self._warn_if_looping()
+
+    def _warn_if_tighter_than_design(self) -> None:
+        """Warn when one arc to the target needs more than the design DLS.
+
+        The path still ends at the target. ``on_infeasible`` does not apply
+        here: it is for a target with a direction.
+        """
+        if (
+            self.method not in ('min_curve_to_target', 'min_curve')
+            or not np.degrees(self.dls_design) > 1e-5
+            or not self.radius_critical < self.radius_design * (1 - 1e-6)
+        ):
+            return
+        per = "30 m" if self.unit == 'meters' else "100 ft"
+        needed = np.degrees(self.denom / self.radius_critical)
+        warnings.warn(
+            "The target cannot be reached at the design dogleg severity: the "
+            f"path needs {needed:.4g} deg/{per} "
+            f"(radius {self.radius_critical:.6g}) where the design is "
+            f"{np.degrees(self.dls_design):.4g} "
+            f"(radius {self.radius_design:.6g}). The path returned EXCEEDS "
+            "the design DLS. Pass dls_design=None to ask for the least "
+            "curvature without this warning.",
+            UserWarning, stacklevel=4,
+        )
 
     def _warn_if_looping(self) -> None:
         """Warn once when a solution loops the long way round.
@@ -846,6 +878,11 @@ class Connector:
                     self.dist_curve,
                     self.func_dogleg
                 ).reshape(3)
+        # a turn of no angle is a straight line
+        self.dls = (
+            np.degrees(self.denom * self.dogleg / abs(self.dist_curve))
+            if self.dogleg and self.dist_curve else 0.0
+        )
 
     def _hold(self) -> None:
         if self.pos_target is None:
@@ -916,14 +953,10 @@ class Connector:
         if R2 is None:
             R2 = self.radius_design2
 
-        # Parallel/antiparallel tangents (|mu|=1) make the general closed form
-        # singular; solve_clc auto-routes those to the planar 2D form, but the
-        # transient 1/(1-mu^2) still emits a benign divide warning -> silence it.
-        with np.errstate(divide='ignore', invalid='ignore'):
-            sols = solve_clc(
-                self.pos1, self.vec1, self.pos_target, self.vec_target,
-                R1, R2, return_all=True
-            )
+        sols = solve_clc(
+            self.pos1, self.vec1, self.pos_target, self.vec_target,
+            R1, R2, return_all=True
+        )
         if not sols:
             return False
         # Prefer short-way CLCs (each arc dogleg <= pi); among them take the
@@ -933,32 +966,23 @@ class Connector:
         # shortest overall rather than rejecting. Preferring the <=pi set keeps
         # every previously-solved case bit-identical.
         _PI = np.pi + 1e-9
-        candidates = [
-            s for s in sols if s['alpha1'] <= _PI and s['alpha2'] <= _PI
-        ]
-        if not candidates:
-            candidates = sols
-        sol = min(candidates, key=lambda s: s['total_md'])
+        # A half turn has no minimum-curvature rendering: take the next path.
+        return any(
+            self._set_chc(sol, R1, R2) for sol in sorted(sols, key=lambda s: (
+                max(s['alpha1'], s['alpha2']) > _PI, s['total_md']))
+        )
 
+    def _set_chc(self, sol: dict, R1: float, R2: float) -> bool:
+        """Populate the curve-hold-curve state from one path of ``solve_clc``;
+        ``False`` where it cannot be rendered: the plane of an arc of 180
+        degrees does not follow from the directions at its ends."""
+        if min(abs(np.pi - sol['alpha1']), abs(np.pi - sol['alpha2'])) < 1e-6:
+            return False
         beta = float(sol['beta'])
         alpha1 = check_dogleg(float(sol['alpha1']))
         alpha2 = check_dogleg(float(sol['alpha2']))
 
-        t1 = self.vec1
-        t4 = self.vec_target
-        T1h = np.tan(alpha1 / 2)
-        T2h = np.tan(alpha2 / 2)
-
-        # Hold-section direction (Sawaryn 2021): the straight tangent that joins
-        # the two arcs. dp = pos_target - pos1 keeps this frame-free (the task's
-        # bare-form drops the pos1 offset, valid only at the origin).
-        dp = self.pos_target - self.pos1
-        denom = R1 * T1h + beta + R2 * T2h
-        t2 = (dp - R1 * T1h * t1 - R2 * T2h * t4) / denom
-        norm = np.linalg.norm(t2)
-        if not np.isfinite(norm) or norm == 0:
-            return False
-        t2 = t2 / norm                       # unit by construction (~1e-9)
+        t2 = sol['hold_vec']
 
         # ── Arc 1: pos1 (vec1) -> pos2 (t2), dogleg alpha1 ──────────────────
         self.dogleg = alpha1
@@ -986,14 +1010,8 @@ class Connector:
         # design DLS is achievable). DLS therefore equals the design DLS.
         self.radius_critical = np.inf
         self.radius_critical2 = np.inf
-        self.dls = max(
-            np.radians(dls_from_radius(R1)),
-            np.radians(dls_from_radius(self.radius_critical))
-        )
-        self.dls2 = max(
-            np.radians(dls_from_radius(R2)),
-            np.radians(dls_from_radius(self.radius_critical2))
-        )
+        self.dls = np.degrees(self.denom / R1)
+        self.dls2 = np.degrees(self.denom / R2)
 
         self.inc2, self.azi2 = get_angles(self.vec2, nev=True).reshape(2)
         self.inc3, self.azi3 = get_angles(self.vec3, nev=True).reshape(2)

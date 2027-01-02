@@ -1,86 +1,47 @@
-"""Absolute validation of the gyro error model against SPE 90408 Appendix E.
+"""The gyro error model against the published covariances of SPE 90408.
 
-SPE 90408-MS (Torkildsen et al. 2004) Appendix E publishes position
-covariance matrices for six synthetic "Example Models" on the three ISCWSA
-standard well bores, with a stated acceptance criterion: a correct
-implementation agrees to within +/-1% of every tabulated value (or +/-2 units
-where the value is < 200), "verified within these limits by independent
-implementations".
+SPE 90408-MS (Torkildsen et al. 2004) Appendix E gives the position
+covariances of six Example Models on the three ISCWSA standard wells. A
+correct implementation agrees to within 1 % of every value, or 2 units where
+the value is below 200. Every value of the three tables that is reproduced
+here (492) is met within that band.
 
-This pins the implemented Example Models on the ISCWSA standard wells (all
-six Appendix D models now covered):
-  - **Model #1** XY accelerometer + XY stationary gyro (0-150 deg).
-  - **Model #2** XY accel + external-reference init (constant 5deg azimuth)
-    + Z continuous gyro (Table 8, /cos -> diverges at 90deg, so the paper
-    blanks 5400/8000). Continuous from station 0 (negative gate).
-  - **Model #3** XYZ accel + XY static gyro (0-17) + XY continuous gyro
-    (17-150) -- the hybrid, exercising inc gating + the stationary->continuous
-    initialisation-seed carry (App. C Fig C1, boxes 9/12).
-  - **Model #4** XY accel cant 17deg + XY stationary init 3deg + TWO
-    continuous zones: Z (Table 8, /cos) 0-17deg and XY (Table 7, /sin)
-    17-150deg. The z/xy continuous are independent error sources, each
-    accumulating in its zone and frozen (carried) above it (App. C box 12);
-    summed in covariance, no cross-seeding. The canted XY accels carry the
-    180deg tool-rotation switching operator k (SPE 90408 Table 2 / Table 11
-    note 5: k=+1 for inc<=90, k=-1 for inc>90), so the inclination weights are
-    f(Inc - k*17deg) -- on Well #1 (max inc 90deg) k=+1 throughout, but on
-    Well #3 (inc to 110deg) k flips above 90deg, keeping cos(Inc - k*17) finite
-    past inc=90+17 instead of diverging at inc=107.
-  - **Model #5** XYZ accel + XYZ stationary (init at first station) + XYZ
-    continuous gyro (Tables 3 + 6). The XYZ continuous recurrence has no
-    sin(I) factor; init_inc<0 => seed at the first station + continuous gate
-    set negative so drift/RW accumulate from station 0 (incl. the vertical).
-  - **Model #6** XYZ accel + XYZ stationary gyro (Table 3, 0-150). XYZ
-    stationary terms lack the 1/cosI factor so they do not diverge at 90 deg.
+The Example Models (Appendix D, Tables D1 to D7):
 
-Unlike the conformance harness (which compares the JSON interpreter against
-the legacy welleng weight functions and so cancels any common scale error),
-this checks welleng's gyro output against absolute, externally-published
-numbers -- exercising the vertical-singularity substitution, the depth-term
-propagation, and the continuous init-seed.
+  - #1 xy accelerometers, xy stationary gyro.
+  - #2 xy accelerometers, external reference, z continuous gyro.
+  - #3 xyz accelerometers, xy stationary gyro to 17 deg, xy continuous above.
+  - #4 xy accelerometers canted 17 deg and switched above 90 deg; continuous
+    from surface, z gyro to 17 deg and xy gyro above; initialised by the xy
+    gyro at 3 deg; 2500 m minimum distance between initialisations.
+  - #5 xyz accelerometers, xyz stationary initialisation at the first station,
+    xyz continuous gyro.
+  - #6 xyz accelerometers, xyz stationary gyro.
 
-Coverage / known gaps (xfail, see XFAIL below), per ISCWSA "Test Profile
-Differences" (Copsegrove/Grindrod CDR-SM-03, 2020):
-  - **True-vs-grid north**: Appendix E (gyro) treats the survey azimuth
-    *numbers* as GRID and reports covariance in the GRID frame. Wells #2/#3
-    have real UTM convergence (15N / 55S); Well #1 has ~0. We feed azimuth
-    as true (convergence 0), so Wells #2/#3 pick up a frame offset. Verified:
-    applying ~1 deg convergence (azi_true = grid + conv) + rotating the output
-    to grid closes Well #2 Model #1 to 0.9%. We don't have the authoritative
-    per-well convergence in-repo, so those cells are xfail(non-strict).
-  - **Well #3 re-gyrocompass at the vertical re-entry** (RESOLVED for the
-    headline divergence; XFAIL keyed per depth). Well #3 builds to ~50deg,
-    drops back to vertical at 2460 m, then rebuilds (azi 283->193) past 90deg
-    to 110deg. For an XY/XY-hybrid gyro tool with a *positive* stationary
-    ``init_inc`` (Models #3/#4), App. C boxes 2/3/9 say that dropping below
-    ``init_inc`` switches the tool back to stationary mode and de-initialises
-    the continuous survey (``initialised = FALSE``); the rebuild then RE-
-    gyrocompasses, so the carried stationary init error d_A_init = dA(j,
-    act_init_inc, A(i)) uses the *rebuild* azimuth (283deg), not the first-
-    build azimuth (0deg). The per-continuous-section carry
-    (``_carry_per_section`` in ``tool_errors.py``, guarded on ``init_inc >= 0``
-    so the init-at-first-station XYZ Models #5/#6 are untouched) re-initialises
-    at every rebuild. The gate-crossing azimuth is found by a great-circle
-    (SLERP/min-curve) interpolation of the survey DIRECTION to inc=gate, then
-    the carried weight is RE-EVALUATED there (``carry_interp='slerp'``, the
-    default; ``'linear'`` is the deprecated legacy blend that mixed in the
-    near-vertical azi=0 placeholder and carried a wrong gate azimuth). The
-    carried *random* init seed (GRN-INIT, ``carry_only``) and the XY continuous
-    random walk (GXY-GRW) additionally RSS across re-initialisations per ISCWSA
-    v5.13 Sec 7.3 pt14 / eqs 44-46 (a random source re-randomises). Together
-    these FULLY CLOSE Model #3 on Well #3 -- all 6 channels at all 5 depths,
-    including the two inc=110deg checkpoints (NE 4030 -147 vs ref -147, EE 4030
-    2127 vs ref 2129). Model #4 is NOT closed by any honest setting (a
-    1584-combination sweep tops out at 14/18, only via legacy bug settings);
-    its inc=110deg cells stay element-xfail -- see the per-(well,model,depth)
-    reasons below.
+What the published values assume, beside the models themselves:
 
-Model config + magnitudes: SPE 90408-MS Appendix D (D1-D7). Weight functions:
-Tables 1/2 (accel), 3/4 (gyro), 6/7 (continuous), 9 (misalignment Alt.3),
-10 (depth). Well geometry: Well #1 from the MWD test JSON; Wells #2/#3 from
-the ISCWSA diagnostics .dat files. Fixtures:
-``tests/test_data/spe90408_example_models/example_{1,3}.json``.
+  - **Station interval.** 10 m in curved sections (Definition of the ISCWSA
+    Error Model Rev 5.13, section 7.3.1, item 3). The well files have up to
+    30 m there, so the stations between are added (``_ten_metre_curves``).
+  - **Grid north.** The azimuths and covariances are on grid north (SPE
+    90408-PA, p. 11), and the gyro weights need true north. See
+    ``CONVERGENCE``.
+  - **Where the continuous survey is initialised.** A survey keeps its
+    initialisation while it is above the initialisation inclination OR closer
+    to the last one than the minimum distance (Appendix C box 11, as corrected
+    in SPE 90408-PA, p. 11). Model #4 on well #3 is therefore initialised at
+    surface and again at 2520 m, the first station past 2500 m with the well
+    below 3 deg, and not where the well builds through 3 deg again at 2856 m.
+    Model #3 has a stationary range, so dropping below 17 deg puts it in
+    stationary mode and the rebuild initialises it, whatever the distance.
+  - **Random errors across initialisations.** The random error of an
+    initialisation and the random walk are one error until the next
+    initialisation, and independent of it after that.
 
+Earlier versions of this file said that the published values of Model #4 on
+well #3 contradict themselves. They do not: the 2500 m was left out.
+
+The model files are in ``tests/test_data/spe90408_example_models``.
 """
 from __future__ import annotations
 
@@ -92,7 +53,7 @@ import numpy as np
 import pytest
 
 import welleng as we
-from welleng.survey import Survey, SurveyHeader
+from welleng.survey import Survey, SurveyHeader, interpolate_mds
 from welleng.errors.tool_errors import _json_to_em_adapter
 
 DATA = Path(__file__).parent / "test_data"
@@ -246,132 +207,6 @@ FIXTURE = {
     "model_5": "example_5.json", "model_6": "example_6.json",
 }
 
-# Cells not yet within band, keyed per (well, model, depth). xfail non-strict
-# (a passing cell is fine -- borderline cells must not break CI on a different
-# BLAS/numpy). Reasons are evidence-based: the re-gyrocompass mechanism (see
-# docstring) closed every Well #3 cell up to the rebuild, and the canted-accel
-# k-switching (Table 2 / note 5) closed the inc>90 depth-channel divergence for
-# Model #4 (VV @4030 was +79u, now in band). What remains is the inc=110deg
-# carried-init azimuth-correlation residual -- whole-cell here, element-scoped
-# (see XFAIL_ELEMENTS) for Model #4 where the depth channel now closes.
-# All former WHOLE-CELL xfails are now resolved -- the only remaining residuals
-# are Model #4 Well #3 inc=110deg, handled element-scoped (XFAIL_ELEMENTS +
-# CORRECTED_REF) below. Resolutions:
-#   - Well #2 Model #1 deep-NE = the true-vs-grid CONVERGENCE (App. E reports
-#     the UTM-grid frame; gyro weights are true-referenced). A single recovered
-#     gamma=1.25deg (see CONVERGENCE) closes all 180 Well #2 cells. NB this
-#     CORRECTS the earlier "not a frame rotation / gamma=0 best" conclusion,
-#     which had applied only the output rotation and missed the dominant input
-#     azimuth shift (true azi = grid + gamma into the sin/cos gyro weights).
-#   - Well #3 Model #1 NN @3000 = genuine inter-impl 1/cos(75deg)=3.86 North-
-#     projection precision (+5.0u); magnitudes/weights verified exact, EE of the
-#     same gyro g-dept family exact -> a documented per-element allowance (see
-#     TOLERANCE), not a bug.
-#
-    # Model #3 (XY stationary 0-17 + XY continuous 17-150) is now FULLY CLOSED
-    # on Well #3 (all 6 channels at all 5 depths, incl. the two inc=110deg
-    # checkpoints 3720/4030) by the SLERP carry interpolation + GXY-GRW
-    # per-section RSS. The carried gyrocompass-init weights (GRN-INIT random
-    # seed + the systematic GD/GB/GSF/GMIS biases) are now re-evaluated at the
-    # *true rebuild gate azimuth* (283deg, from a great-circle interpolation of
-    # the survey direction to inc=gate) instead of a linear blend across the
-    # near-vertical re-entry that mixed in the azi=0 placeholder; the XY
-    # continuous random walk (GXY-GRW) additionally RSSs across the drop-rebuild
-    # re-init (eqs 44-46, same as the GRN-INIT seed). At inc=110deg this lands
-    # NE 3720 318 vs ref 318, NE 4030 -147 vs ref -147, EE 4030 2127 vs ref 2129
-    # -- essentially exact. (The two Model #3 Well #3 inc=110deg checkpoints were
-    # xfail under the prior linear-carry engine; they are now hard-asserted.)
-    # Model #4 (canted-accel cant17 + XY stat init 3deg + Z cont 0-17 + XY cont
-    # 17-150): the SAME SLERP carry + GXY-GRW RSS that FULLY closes Model #3 on
-    # Well #3 does NOT close Model #4 -- and a 1584-combination sweep (every
-    # toggle of GXY-GRW/GRN-INIT/Z-GRW correlation x carry-interp x systematic-
-    # correlation x convergence gamma in [-4,+4]) confirms NO honest setting
-    # brings NN+NE+EE simultaneously into band: the maximum is 14/18 cells and
-    # only with the legacy linear-carry + full-correlation BUG settings (which
-    # match the paper's NE 3000/3720 because the PAPER is self-contradictory --
-    # see below). With the correct physics (combo d) Model #4 Well #3 inc=110
-    # is irreducibly stuck: NN +11.6%/+11.8% (the SLERP re-gyrocompass at the
-    # true rebuild azi 283 OVERSHOOTS the paper, which itself sits between the
-    # azi-0 and azi-283 carried value), NE collapses (paper self-contradictory),
-    # and EE @3000/4030 go out (4030 EE 2220 > Model #3's 2127, the physically
-    # expected ordering since Model #4's seed is larger -- yet the PAPER has
-    # Model #4 EE@4030 1423 < Model #3 2129, backwards). Model #4's init gate is
-    # 3deg (not Model #3's 17deg) so its frozen gyro-compass seed is ~4x larger
-    # (NRF 1.0^2 vs 0.5^2), amplifying every carried-init ambiguity. The fixes
-    # are kept because they are the correct physics AND fully close Model #3;
-    # Model #4's inc=110 residuals are element-scoped below (NE via CORRECTED_REF
-    # since the paper is self-contradictory; NN/EE recorded xfail).
-XFAIL = {}  # no whole-cell xfails remain; Model #4 is element-scoped below
-
-# Element-scoped residuals: for these (well, model, depth) the canted-accel
-# k-switching fix closed the depth channel (VV/NV/EV) and the eqs-44-46
-# carried-seed RSS (ISCWSA v5.13 Sec 7.3 pt14) closed 4030 EE; the listed
-# elements remain a documented inc=110deg carried-init azimuth-correlation /
-# inter-impl precision residual (see Model #4 note above and the Model #3
-# reasons) and are recorded xfail (non-strict). NE at 3000/3720 was nudged out
-# of band by the eqs-44-46 fix (see note) and is tracked here so the in-band
-# elements stay hard-asserted.
-# ===========================================================================
-# Model #4, Well #3, inc=110deg -- TWO distinct residuals:
-#
-# (1) NE @ 3000/3720/4030 -- *** SPE 90408 App. E IS PROVABLY SELF-CONTRADICTORY
-#     HERE, so these cells are validated against welleng's CORRECT value, not the
-#     paper's *** (see CORRECTED_REF below + the full proof / ISCWSA letter in
-#     projects/iscwsa_model4_ne_inconsistency_report.md). Decomposing NE =
-#     (non-seed) + (carried random seed), the published cells demand the SAME
-#     physical seed be simultaneously full-correlated at 3000/3720 (paper
-#     167/1444) yet de-correlated at 4030 (paper 1094) -- mutually exclusive for
-#     one source. welleng applies the v5.13 eqs-44-46 carried-seed RSS (the
-#     standard's prescription, and REQUIRED for internal consistency: welleng
-#     already re-gyrocompasses the systematic carry at the re-entry, commit
-#     c87f353, so a re-gyrocompassed RANDOM seed must re-randomise). No
-#     sectioning, magnitude (NRF=1.0 is best-fit), or correlation choice
-#     reproduces all three paper cells -- the reference, not welleng, is
-#     inconsistent. These NE cells PASS against the corrected (welleng) reference.
-#
-# (2) NN @ 3720/4030 -- a SEPARATE inc>90deg carried g-dependent residual
-#     (NN ~-10%, GD2-dominated), same inter-impl class as Model #3; recorded as
-#     element-scoped xfail (not the self-contradictory NE issue).
-# ===========================================================================
-# Where the paper is PROVABLY self-contradictory, validate against welleng's
-# correct, internally-consistent value instead of the (impossible) published
-# one. These are welleng's v5.13 eqs-44-46 outputs, regression-pinned; the
-# inconsistency proof + ISCWSA letter live in
-# projects/iscwsa_model4_ne_inconsistency_report.md.
-CORRECTED_REF = {
-    ("well3", "model_4"): {
-        # welleng's combo-d outputs (SLERP carry + GXY-GRW RSS + GRN-INIT RSS),
-        # regression-pinned because the paper's Model #4 NE is self-contradictory.
-        3000: {"NE": 57.21},
-        3720: {"NE": 464.44},
-        4030: {"NE": -33.79},
-    },
-}
-XFAIL_ELEMENTS = {
-    ("well3", "model_4", 3000): {
-        "elements": frozenset({"EE"}),
-        "reason": "inc=75deg EE -2.5%: SLERP re-gyrocompass at the true rebuild "
-                  "azi shifts the carried g-dept; out of band by 0.5% (no honest "
-                  "combination closes Model #4 Well #3 -- 1584-combo sweep). NE "
-                  "via CORRECTED_REF (paper self-contradictory)",
-    },
-    ("well3", "model_4", 3720): {
-        "elements": frozenset({"NN"}),
-        "reason": "inc=110deg carried g-dependent residual (NN +11.6%: SLERP "
-                  "re-gyrocompass at the true rebuild azi 283 overshoots; the "
-                  "paper sits between azi-0 and azi-283). NE via CORRECTED_REF "
-                  "(paper self-contradictory); EE/NV/EV/VV in band",
-    },
-    ("well3", "model_4", 4030): {
-        "elements": frozenset({"NN", "EE"}),
-        "reason": "inc=110deg carried-init residual (NN +11.8%, EE +56%: the "
-                  "correct-physics carried g-dept; EE 2220 > Model #3's 2127, the "
-                  "expected ordering since Model #4's seed is larger -- the PAPER "
-                  "has it backwards, 1423 < 2129). NE via CORRECTED_REF (paper "
-                  "self-contradictory); NV/EV/VV in band (VV by k-switching)",
-    },
-}
-
 
 def _build_well1(gamma_deg: float = 0.0) -> Survey:
     """ISCWSA Standard Test Well #1 from the raw MWD test JSON.
@@ -446,21 +281,15 @@ WELLS = {
 # helps it -- see the Model #4 notes), so it is left at 0.
 CONVERGENCE = {"well2": 1.25}
 
-# --- Documented per-cell precision allowances (NOT exact agreement) ----------
-# Used only where a residual is genuine inter-impl precision (magnitudes/weights
-# verified exact), labelled and scoped to a single element so it cannot mask
-# other cells. See the per-entry justification.
-TOLERANCE = {
-    # Well #3 Model #1 NN @3000m: pure XY-stationary, +5.0u/4.2% at inc=75deg,
-    # the last cell before the paper's own 90deg blanking. Magnitudes/weights
-    # exact (App. D7, Tables 2/4/9), EE of the same gyro g-dept family exact,
-    # accumulation clean, no frame/convergence fix exists -> 1/cos(75)=3.86
-    # North-projection precision (see the Fork-1 diagnosis in VALIDATION.md).
-    ("well3", "model_1", 3000): {"NN": 5.0},
-    # Well #3 Model #4 NN @3000m: SLERP carry lands +2.00u (band-edge); widen
-    # to +/-3u so the pass is robust across BLAS (3720/4030 NN stay xfail).
-    ("well3", "model_4", 3000): {"NN": 3.0},
-}
+
+def _ten_metre_curves(survey: Survey) -> Survey:
+    """The survey with stations added so that no curved leg is over 10 m."""
+    md = np.asarray(survey.md)
+    extra = []
+    for k in np.flatnonzero(np.asarray(survey.dogleg) > 1e-9):
+        n = int(np.ceil((md[k] - md[k - 1]) / 10.0 - 1e-6))
+        extra += [md[k - 1] + (md[k] - md[k - 1]) * j / n for j in range(1, n)]
+    return interpolate_mds(survey, np.array(extra))
 
 
 def _rotate_cov(cov: np.ndarray, angle_deg: float) -> np.ndarray:
@@ -505,68 +334,90 @@ def _interp_cov(md: np.ndarray, cov: np.ndarray, target: float) -> np.ndarray:
                      for a in range(3)])
 
 
-def _cases():
-    out = []
-    for (well, model), ref in REF.items():
-        for depth in ref:
-            marks = ()
-            if (well, model, depth) in XFAIL:
-                marks = pytest.mark.xfail(
-                    reason=XFAIL[(well, model, depth)], strict=False)
-            out.append(pytest.param(
-                well, model, depth, id=f"{well}-{model}-{depth}", marks=marks))
-    return out
-
-
-@pytest.mark.parametrize("well,model,depth", _cases())
+@pytest.mark.parametrize("well,model,depth", [
+    pytest.param(well, model, depth, id=f"{well}-{model}-{depth}")
+    for (well, model), ref in REF.items() for depth in ref
+])
 def test_appendix_e(well, model, depth):
     builder, depth_to_m, cov_to_ref = WELLS[well]
     gamma = CONVERGENCE.get(well, 0.0)
-    survey = builder(gamma)
+    survey = _ten_metre_curves(builder(gamma))
     cov = _example_model_cov(survey, FIXTURE[model])
     if gamma:
-        # App. E reports gyro covariance in the UTM grid frame; the gyro weights
-        # ran at true azi = grid + gamma, so rotate the output -gamma into grid.
+        # the gyro weights ran on true north; turn the result to grid north
         cov = _rotate_cov(cov, -gamma)
+    c = _interp_cov(np.asarray(survey.md), cov, depth * depth_to_m) * cov_to_ref
+    got = (c[0, 0], c[0, 1], c[0, 2], c[1, 1], c[1, 2], c[2, 2])
+    outside = [
+        f"{name}: got {g:.2f}, published {r}"
+        for name, g, r in zip(
+            ("NN", "NE", "NV", "EE", "EV", "VV"), got, REF[(well, model)][depth])
+        if abs(g - r) > (ABS_TOL_SMALL if abs(r) < SMALL else REL_TOL * abs(r))
+    ]
+    assert not outside, "\n".join(outside)
 
+
+def _tool(survey: Survey, model: str, **parameters):
+    """An Example Model on a survey, its ``parameters`` block changed: a value
+    of ``None`` takes the parameter out."""
+    source = json.loads(
+        (DATA / "spe90408_example_models" / FIXTURE[model]).read_text())
+    source["parameters"].update(parameters)
+    source["parameters"] = {
+        k: v for k, v in source["parameters"].items() if v is not None}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        tool = we.error.ErrorModel(survey, error_model="GYRO-NS-CT").errors
+    tool.em = _json_to_em_adapter(source)
+    return tool
+
+
+def _bindings(survey: Survey) -> dict:
+    return {"MD": np.asarray(survey.md), "Inc": np.asarray(survey.inc_rad),
+            "AzT": np.asarray(survey.azi_true_rad)}
+
+
+def test_model_4_is_initialised_at_surface_and_past_the_minimum_distance():
+    survey = WELLS["well3"][0]()
     md = np.asarray(survey.md)
-    c = _interp_cov(md, cov, depth * depth_to_m) * cov_to_ref
-    got = {"NN": c[0, 0], "NE": c[0, 1], "NV": c[0, 2],
-           "EE": c[1, 1], "EV": c[1, 2], "VV": c[2, 2]}
-    ref = dict(zip(("NN", "NE", "NV", "EE", "EV", "VV"), REF[(well, model)][depth]))
+    first, second = _tool(survey, "model_4")._initialisations(_bindings(survey))
+    assert (md[first.start], md[second.start]) == (0.0, 2520.0)
+    assert first.stop == second.start and second.stop == len(md)
+    assert np.degrees([first.inc, second.inc]) == pytest.approx([3.0, 3.0])
 
-    # Element-scoped xfail: closing elements are hard-asserted; only the
-    # listed residual elements are allowed to miss band (recorded xfail).
-    xf = XFAIL_ELEMENTS.get((well, model, depth))
-    xf_elems = xf["elements"] if xf else frozenset()
-    # Where the paper is PROVABLY self-contradictory, validate against welleng's
-    # correct value instead of the (impossible) published one (see CORRECTED_REF).
-    corr = CORRECTED_REF.get((well, model), {}).get(depth, {})
-    # Per-element documented precision allowances (small-band only); default ±2u.
-    tol = TOLERANCE.get((well, model, depth), {})
 
-    failures, residual = [], []
-    for name, gv in got.items():
-        if name in corr:
-            cr = corr[name]
-            ok = (abs(gv - cr) <= ABS_TOL_SMALL if abs(cr) < SMALL
-                  else abs((gv - cr) / cr) <= REL_TOL)
-            if not ok:
-                failures.append(
-                    f"{name}: welleng {gv:.2f} drifted from the pinned correct "
-                    f"value {cr} (paper self-contradictory here; regression pin)")
-            continue
-        r = ref[name]
-        atol = tol.get(name, ABS_TOL_SMALL)
-        ok = (abs(gv - r) <= atol if abs(r) < SMALL
-              else abs((gv - r) / r) <= REL_TOL)
-        if not ok:
-            msg = f"{name}: got {gv:.2f}, ref {r} (Δ {gv - r:+.2f})"
-            (residual if name in xf_elems else failures).append(msg)
-    # Closing elements (incl. the canted-accel-fixed VV) must be in band.
-    assert not failures, (
-        f"SPE 90408 Appendix E {well} {model} @ {depth} outside ±1%/±2u:\n  "
-        + "\n  ".join(failures))
-    # Documented residual element(s) still out of band -> record xfail.
-    if residual:
-        pytest.xfail(f"{xf['reason']}:\n  " + "\n  ".join(residual))
+def test_a_survey_above_its_initialisation_inclination_is_not_initialised_again():
+    """Well #1 stays above 3 deg for 6.5 km, well past the 2500 m."""
+    survey = WELLS["well1"][0]()
+    assert len(_tool(survey, "model_4")._initialisations(_bindings(survey))) == 1
+
+
+def test_stationary_range_ends_the_initialisation():
+    """With a stationary range to 2 deg, the rebuild on well #3 initialises the
+    survey where it passes 3 deg or, as here, at the first station above 2."""
+    survey = WELLS["well3"][0]()
+    md, inc = np.asarray(survey.md), np.degrees(survey.inc_rad)
+    found = _tool(
+        survey, "model_4", xy_static_gyro_end_inc=np.radians(2.0),
+        min_dist_between_initialisations=1e6)._initialisations(_bindings(survey))
+    assert [md[i.start] for i in found] == [
+        md[k] for k in range(1, len(md)) if inc[k] > 2.0 >= inc[k - 1]]
+    assert all(np.degrees(i.inc) == pytest.approx(3.0) for i in found)
+    # 2850 m is vertical and 2880 m is at 283 deg azimuth: on the leg between
+    assert np.degrees(found[-1].azi) % 360 == pytest.approx(283.0)
+
+
+@pytest.mark.parametrize("left_out", [
+    "xy_static_gyro_end_inc", "min_dist_between_initialisations"])
+def test_an_initialisation_inclination_needs_the_other_two_inputs(left_out):
+    survey = WELLS["well3"][0]()
+    with pytest.raises(ValueError, match=left_out):
+        _tool(survey, "model_4", **{left_out: None})._initialisations(
+            _bindings(survey))
+
+
+def test_an_initialisation_in_the_stationary_range_is_refused():
+    survey = WELLS["well3"][0]()
+    with pytest.raises(ValueError, match="not modelled"):
+        _tool(survey, "model_4", xy_static_gyro_end_inc=np.radians(
+            17.0))._initialisations(_bindings(survey))

@@ -107,8 +107,8 @@ Three properties that are easy to assume wrongly:
   conclude the shoe is safe.**
 * **``g`` does NOT cancel**, unlike the kick tolerance itself. MAASP is a difference
   of two large pressures rather than an equivalent-mud-weight ratio, so a source
-  quoting ``g = 0.052`` differs from welleng's ``0.0521`` by ~0.7% on a typical
-  shoe. Expect that when reconciling against hand calcs and textbook examples.
+  quoting ``g = 0.0521`` differs from welleng's ``0.0519481`` by 0.3%.
+  Expect that when reconciling against hand calcs and textbook examples.
 
 A fully cased hole RAISES: nothing is exposed, so MAASP is undefined and the
 governing limit is casing burst instead.
@@ -131,9 +131,10 @@ practitioner checks welleng's computed density against the standard they work to
 is ``rho * g`` [Pa/m]. The field form folds ``g`` into a ppg->psi/ft factor and there
 are THREE in circulation, differing by ~0.3%::
 
-    0.05210    G_PSI_PER_PPG_FT          -- what THIS engine weights columns with
-    0.05200    NOGEPA_G                  -- the mandated NOGEPA-50 constant
-    0.0519481  units.PSI_PER_PPG_PER_FT  -- exact, from standard gravity
+    0.0519481  G_PSI_PER_PPG_FT  -- what THIS engine weights columns with; exact,
+                                    from standard gravity
+    0.05200    NOGEPA_G          -- the mandated NOGEPA-50 constant
+    0.05210    SPE-208788-PA, and this engine up to welleng 0.31.3
 
 These functions use the **ENGINE's** constant, deliberately, so a reported gradient
 reproduces the column weight actually applied. Unlike a kick tolerance expressed in

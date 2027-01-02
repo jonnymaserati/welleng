@@ -318,3 +318,90 @@ def test_supplied_xyz_is_the_same_as_supplied_nev():
     np.testing.assert_array_equal(s.pos_nev, ref.pos_nev)
     with pytest.raises(ValueError, match="two frames"):
         _plain(x=x, y=y, z=z, n=ref.n + 1.0, e=ref.e, tvd=ref.tvd)
+
+
+# -- a target depth at a station, and equal inclinations ----------------------
+
+def _path(md, inc, azi):
+    return MinCurve(
+        np.array(md, float), np.radians(np.array(inc, float)),
+        np.radians(np.array(azi, float)),
+    )
+
+
+@pytest.mark.parametrize("md, inc, azi, station, want", [
+    # the two ends have one inclination, so the two roots of the crossing
+    # equation meet the end of the arc and its mirror beyond it
+    ([0, 100], [30, 30], [0, 10], 1, [100]),
+    ([0, 100], [30, 30], [0, 60], 1, [100]),
+    ([0, 100, 200], [30, 30, 30], [0, 1, 0], 1, [100]),
+    ([0, 100], [120, 120], [0, 45], 1, [100]),
+    # down a half circle and back up to the start depth
+    ([0, 100, 200], [0, 90, 180], [0, 0, 0], 0, [0, 200]),
+    # a horizontal leg turning in azimuth holds its depth from end to end
+    ([0, 100], [90, 90], [0, 30], 0, [0, 100]),
+])
+def test_the_depth_of_a_station_is_found_at_that_station(md, inc, azi, station, want):
+    mc = _path(md, inc, azi)
+    got = mc.interpolate_tvd(mc.poss[station, 2])
+    np.testing.assert_allclose(got, want, atol=1e-6)
+
+
+def test_every_crossing_is_found_and_none_invented():
+    """Random paths, many with equal inclinations, against the position of the
+    path: each depth returned is the target's, and the place the target depth
+    was taken from is among them."""
+    rng = np.random.default_rng(20270102)
+    for _ in range(1500):
+        k = rng.integers(2, 6)
+        md = np.r_[0.0, np.cumsum(rng.uniform(5, 120, k - 1))]
+        base = rng.choice([5, 30, 60, 89.99, 90, 120])
+        inc = np.where(
+            rng.random(k) < 0.5, base,
+            np.clip(base + rng.normal(0, rng.choice([1e-6, 0.01, 1, 20]), k), 0, 180),
+        )
+        azi = rng.normal(0, rng.choice([1e-5, 1, 30, 60]), k) % 360
+        mc = _path(md, inc, azi)
+        at = rng.choice([rng.uniform(0, md[-1]), md[rng.integers(0, k)]])
+        target = mc.interpolate(at)[2]
+        got = mc.interpolate_tvd(target)
+        depths = np.array([mc.interpolate(x)[2] for x in got])
+        assert np.abs(depths - target).max() < 1e-8
+        # a level stretch is one depth: any point of it stands for the rest
+        near = got[np.argmin(np.abs(got - at))]
+        middle = mc.interpolate(0.5 * (near + at))[2]
+        assert abs(middle - target) < 1e-8
+
+
+def test_a_nearly_straight_arc_keeps_its_digits():
+    """4e-9 rad of turn over 100 m: the root is placed to 1e-9 m."""
+    mc = _path([0, 100], [120, 120], [0, 3e-7])
+    for x in (0.001, 0.5, 50.0, 99.0):
+        np.testing.assert_allclose(
+            mc.interpolate_tvd(mc.interpolate(x)[2]), [x], atol=1e-9)
+
+
+@pytest.mark.parametrize("short_of_180", [5.0, 0.1, 1e-3, 1e-5])
+def test_a_leg_that_almost_turns_back(short_of_180):
+    """Against the circular arc in 60-digit arithmetic. The turn angle had lost
+    enough digits at 1e-5 degrees for an error of 1.9 m over 300 m."""
+    import mpmath as mp
+
+    from welleng.utils import MinCurve
+
+    length = 300.0
+    inc = np.radians([70.0, 110.0 - short_of_180])
+    azi = np.radians([20.0, 200.0])
+    with mp.workdps(60):
+        u, v = (mp.matrix([mp.sin(i) * mp.cos(a), mp.sin(i) * mp.sin(a), mp.cos(i)])
+                for i, a in zip(map(mp.mpf, map(float, inc)),
+                                map(mp.mpf, map(float, azi))))
+        turn = 2 * mp.atan2(mp.norm(v - u), mp.norm(v + u))
+        w = (v - u * mp.cos(turn)) / mp.sin(turn)
+        want = [
+            np.array([float(k) for k in length / turn * (
+                mp.sin(f * turn) * u + (1 - mp.cos(f * turn)) * w)])
+            for f in (mp.mpf(1) / 2, 1)]
+    leg = MinCurve(np.array([0.0, length]), inc, azi, frame="nev")
+    assert np.linalg.norm(leg.interpolate(length / 2) - want[0]) < 1e-6
+    assert np.linalg.norm(leg.poss[-1] - want[1]) < 1e-6

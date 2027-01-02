@@ -47,10 +47,10 @@ Everything else -- kill mud weight, ICP, capacities, strokes -- is arithmetic.
 Units
 -----
 Field units throughout, as with the rest of this module: ppg, psi, ft, bbl,
-bbl/stroke. Column weights use the module's own ``G_PSI_PER_PPG_FT`` (0.0521),
-**not** 0.052, so a pressure computed here reproduces the column weight the
-rest of the engine applies. The difference is ~0.2% on a typical kill mud
-weight and it does not divide out of an absolute pressure.
+bbl/stroke. Column weights use the module's own ``G_PSI_PER_PPG_FT`` (0.0519481,
+exact from standard gravity), **not** 0.052, so a pressure computed here
+reproduces the column weight the rest of the engine applies. The difference is
+0.1% and it does not divide out of an absolute pressure.
 """
 from __future__ import annotations
 

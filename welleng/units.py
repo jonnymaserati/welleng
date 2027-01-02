@@ -302,8 +302,8 @@ def mud_weight_from_gradient(
 #:
 #: contains no g at all; and the Boyle ratio ``FRAC/BHP = (LOT.shoe)/(PP.TD)``
 #: cancels it as well. With ideal gas the kick tolerance is COMPLETELY
-#: independent of this constant, and welleng's 0.0521 versus the exact value
-#: makes no difference to it.
+#: independent of this constant: 0.0521 or the exact value makes no
+#: difference to it.
 #:
 #: g survives only where an ABSOLUTE pressure enters that is not gradient-derived
 #: with the same constant -- an annular-pressure-loss term in psi, or a real-gas

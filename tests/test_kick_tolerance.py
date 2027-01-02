@@ -437,7 +437,7 @@ def test_d_already_fractured_is_not_the_shoe_holding():
     from welleng.kick_tolerance.core import fahrenheit_to_rankine
     from welleng.kick_tolerance.migration import WellSection
 
-    g, shoe, td, mud = 0.0521, 6500.0, 9800.0, 11.4
+    g, shoe, td, mud = 0.0519481, 6500.0, 9800.0, 11.4
     sections = [WellSection(0.0, shoe, 0.1215, False),
                 WellSection(shoe, td, 0.1215, True)]
     solve = lambda fp_shoe, fp_td: analytical_kick_tolerance(  # noqa: E731
@@ -447,7 +447,7 @@ def test_d_already_fractured_is_not_the_shoe_holding():
         geothermal=([0.0, td], [fahrenheit_to_rankine(60.0),
                                 fahrenheit_to_rankine(180.0)]))
 
-    # mud alone (3860.6 psi at the shoe) already exceeds a 10.4 ppg frac (3522.0)
+    # mud alone (3849.4 psi at the shoe) already exceeds a 10.4 ppg frac (3511.7)
     bad = solve(10.4, 11.0)
     assert bad.already_fractured is True
     assert bad.max_influx_bbl == 0.0
@@ -484,7 +484,7 @@ def test_maasp_single_shoe_is_the_frac_minus_mud_identity():
 
     expected = ppg_to_psi(16.0, 6500.0) - ppg_to_psi(11.9, 6500.0)
     assert math.isclose(r.maasp_psi, expected, rel_tol=1e-12)
-    assert math.isclose(r.maasp_psi, 1388.46, abs_tol=0.01)
+    assert math.isclose(r.maasp_psi, 1384.42, abs_tol=0.01)
     assert not math.isclose(r.maasp_psi, expected - 210.0, rel_tol=1e-9)  # P_apl kept
 
 
@@ -566,8 +566,8 @@ def test_influx_density_and_gradient_convert_both_ways():
 
 def test_the_reported_gradient_uses_THIS_engines_constant():
     """Three ppg->psi/ft constants are in circulation and they differ by ~0.3%:
-    the engine's 0.0521, NOGEPA's 0.052, and the exact 0.0519481 from standard
-    gravity. The reported gradient MUST use the engine's, or it does not reproduce
+    the engine's 0.0519481 (exact, from standard gravity), NOGEPA's 0.052, and the
+    0.0521 of SPE-208788-PA. The reported gradient MUST use the engine's, or it does not reproduce
     the column weight the engine actually applied and a consumer reconciling the
     two chases a discrepancy that is purely a choice of constant.
 
@@ -583,11 +583,12 @@ def test_the_reported_gradient_uses_THIS_engines_constant():
                      V_dpa=annular_capacity_dpa(6.125, 4.0))
     r = drill_kick(inp)
 
+    assert G == PSI_PER_PPG_PER_FT
     assert math.isclose(r.rho_influx_gradient_psi_per_ft, G * r.rho_influx,
                         rel_tol=1e-15)
     # and demonstrably NOT the other two
     assert not math.isclose(r.rho_influx_gradient_psi_per_ft,
-                            PSI_PER_PPG_PER_FT * r.rho_influx, rel_tol=1e-6)
+                            0.0521 * r.rho_influx, rel_tol=1e-6)
     assert not math.isclose(r.rho_influx_gradient_psi_per_ft,
                             NOGEPA_G * r.rho_influx, rel_tol=1e-6)
     # a real-gas methane influx lands inside NOGEPA-50's stated gas range
@@ -595,7 +596,7 @@ def test_the_reported_gradient_uses_THIS_engines_constant():
 
 
 def test_the_ppg_to_psi_constant_has_exactly_one_definition():
-    """`core` and `migration` each declared their own `G_PSI_PER_PPG_FT = 0.0521`.
+    """`core` and `migration` each declared their own `G_PSI_PER_PPG_FT`.
     Two definitions of one physical constant, agreeing only by coincidence of
     maintenance, with nothing that would fail if one moved. `migration` is now the
     single source and everything else imports it.

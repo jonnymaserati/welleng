@@ -14,7 +14,7 @@ import warnings
 
 import numpy as np
 import yaml
-from .errors.tool_errors import ToolError
+from .errors.tool_errors import ToolError, is_field_strength
 from .utils import cov_from_vec
 
 
@@ -118,7 +118,8 @@ class ErrorModel():
             e_NEV,
             e_NEV_star,
             sigma_e_NEV,
-            cov_NEV
+            cov_NEV,
+            sections=None
         ):
             """Initialize an Error with computed error vectors and covariances.
 
@@ -141,6 +142,10 @@ class ErrorModel():
                 Cumulative NEV error vectors.
             cov_NEV : numpy.ndarray
                 Covariance matrices in NEV coordinates.
+            sections : list of (int, int), optional
+                The stations ``[start, stop)`` of each part of the survey in
+                which the error is one error, where it is independent between
+                the parts. None for one error over the whole survey.
             """
             self.code = code
             self.propagation = propagation
@@ -150,6 +155,7 @@ class ErrorModel():
             self.e_NEV_star = e_NEV_star
             self.sigma_e_NEV = sigma_e_NEV
             self.cov_NEV = cov_NEV
+            self.sections = sections
 
     def __init__(
         self,
@@ -272,8 +278,8 @@ class ErrorModel():
         user-provided location — the header's fallback values (or a lookup at
         the fallback location) are placeholders, not a geomagnetic reference,
         and would silently bias every magnetic term. Unclassified models are
-        treated as magnetic (the strict direction). See
-        ``SurveyHeader.mag_source``.
+        treated as magnetic (the strict direction). A field strength that is
+        not a positive number is refused too. See ``SurveyHeader.mag_source``.
         """
         if isinstance(model, dict):
             tool_type = str(
@@ -288,6 +294,13 @@ class ErrorModel():
             )
         if is_gyro:
             return
+        b_total = self.survey.header.b_total
+        if b_total is not None and not is_field_strength(b_total):
+            raise ValueError(
+                f"error_model {self.error_model!r} is a magnetic model and "
+                f"the survey header's b_total is {b_total!r}; it is the total "
+                "field strength in nT, above zero."
+            )
         sources = getattr(self.survey.header, 'mag_source', None)
         if sources is None:     # header predates provenance tracking
             return
@@ -1075,8 +1088,9 @@ class ErrorModel():
         (Sum_all e)(Sum_all e)^T. ``sections`` are the maximal continuous runs
         (``ToolError._continuous_sections``); a single section reduces this to
         the standard single outer product, so non-re-initialised wells are
-        bit-identical. ``sigma_e_NEV`` (consumed by ``clearance.py``) is left
-        as the global running sum -- only ``cov_NEV`` becomes the RSS.
+        bit-identical. ``sigma_e_NEV`` stays the running sum over the whole
+        survey; ``ToolError`` then makes one source of each section, so that
+        the two agree in what it holds.
         """
         cov_NEV = np.zeros((e_NEV.shape[0], 3, 3))
         for start, stop in sections:
@@ -1111,13 +1125,10 @@ class ErrorModel():
             e_NEV = self._to_position_frame(e_NEV)
             e_NEV_star = self._to_position_frame(e_NEV_star)
             if propagation in ('systematic', 'global', 'well'):
-                # ``sigma_e_NEV`` stays the global systematic running sum (it
-                # is consumed by ``clearance.py``). When ``sections`` is given
-                # -- only for a ``carry_only`` random init seed under the
-                # per-section re-init regime -- ``cov_NEV`` becomes the eqs
-                # 44-46 per-section RSS instead of the single fully-correlated
-                # outer product. A single section reduces to the same result,
-                # so non-re-initialised wells are bit-identical.
+                # ``sigma_e_NEV`` stays the running sum over the whole survey.
+                # With ``sections`` (an error that is independent between
+                # them) ``cov_NEV`` is the sum over the sections, eqs 44-46.
+                # One section gives the same result as none, bit for bit.
                 sigma_e_NEV = self._sigma_e_NEV_systematic(e_NEV, e_NEV_star)
                 if sections is None:
                     cov_NEV = cov_from_vec(sigma_e_NEV)
@@ -1148,7 +1159,8 @@ class ErrorModel():
                 e_NEV,
                 e_NEV_star,
                 sigma_e_NEV,
-                cov_NEV
+                cov_NEV,
+                sections if propagation != 'random' else None,
             )
 
     def cov_dia_at(self, md, exclude=None):
@@ -1548,10 +1560,9 @@ class ErrorModel():
         in ``_e_NEV`` as ``(drdp[:,0]+drdp[:,9])*D + ...``. This is the N+/-1
         ("station above and below") variant, NOT the N-2/N-1 ("two previous")
         variant. It is the variant that reproduces the ISCWSA MWD reference to
-        ~5e-5 (tests/test_iscwsa_mwd_error.py); SPE 90408 gyro Appendix E may
-        use the other interpretation, contributing to its ~0.6% inter-
-        implementation residual. See the welleng validation notes ("Known
-        differences") and ISCWSA "Test Profile Differences" (CDR-SM-03).
+        ~5e-5 (tests/test_iscwsa_mwd_error.py) and the published gyro
+        covariances of SPE 90408 within its 1 %
+        (tests/test_spe90408_appendix_e.py).
         '''
         if getattr(self.survey.header, 'dp_basis', 'balanced_tangent') \
                 == 'min_curve':

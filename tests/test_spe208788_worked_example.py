@@ -122,8 +122,8 @@ def test_spe208788_hall_yarborough_backend_reproduces_paper_gas_props():
 # ---------------------------------------------------------------------------
 def test_the_default_revision_deviates_from_the_paper_by_a_pinned_amount():
     """The published-paper tests above pin the FROZEN ``spe-208788`` revision.
-    The shipped default is ``bubble-state``, and it deliberately differs -- so
-    without this test the default's agreement with the flagship paper is
+    The shipped default has the influx of ``bubble-state``, and it deliberately
+    differs -- so without this test the default's agreement with the flagship paper is
     asserted nowhere, and it could drift to any value with the suite still green.
 
     The deviation is intentional: the paper evaluates the influx after a gas
@@ -146,8 +146,13 @@ def test_the_default_revision_deviates_from_the_paper_by_a_pinned_amount():
 
     drill = drill_kick(default).capacity
     swab = swab_kick(default).capacity
-    assert drill == pytest.approx(27.102, abs=0.01)     # -2.72% vs the paper
-    assert swab == pytest.approx(42.023, abs=0.01)      # -4.04% vs the paper
+    assert drill == pytest.approx(27.079, abs=0.005)    # -2.80% vs the paper
+    assert swab == pytest.approx(41.997, abs=0.005)     # -4.09% vs the paper
+
+    # the default of 0.27.0 to 0.31.3, frozen
+    earlier = paper_inputs(model_revision="bubble-state")
+    assert drill_kick(earlier).capacity == pytest.approx(27.1022722020383, rel=1e-12)
+    assert swab_kick(earlier).capacity == pytest.approx(42.0229318692135, rel=1e-12)
 
     # direction is the safe side: the corrected basis reports LESS tolerance
     # than the paper on this case, not more

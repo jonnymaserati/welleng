@@ -18,6 +18,8 @@ THE HISTORY, because the revision names only make sense with it:
   limit, mass-weighted mean density over the column. This reduces ALGEBRAICALLY
   EXACTLY to NOGEPA-50 Section 3.2 under NOGEPA's assumptions -- see
   ``tests/test_nogepa.py``, which is the closed form's external anchor.
+* ``standard-gravity`` is ``bubble-state`` with columns weighed at 0.0519481
+  psi/ft per ppg, exact from standard gravity. The others use 0.0521.
 
 """
 
@@ -42,6 +44,7 @@ from welleng.kick_tolerance.core import (
 
 LEGACY = "spe-208788"
 SUPERSEDED = ("spe-208788", "column-mean-2026")
+FROZEN = SUPERSEDED + ("bubble-state",)
 
 
 def case(**over):
@@ -56,10 +59,10 @@ def case(**over):
 
 # --- the mechanism ----------------------------------------------------------
 
-def test_default_is_the_bubble_state_revision():
-    assert DEFAULT_MODEL_REVISION == "bubble-state"
+def test_default_is_the_bubble_state_at_standard_gravity():
+    assert DEFAULT_MODEL_REVISION == "standard-gravity"
     # every published revision stays reachable, permanently
-    assert set(SUPERSEDED) <= set(MODEL_REVISIONS)
+    assert set(FROZEN) <= set(MODEL_REVISIONS)
 
 
 def test_revision_and_station_travel_with_the_result():

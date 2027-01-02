@@ -9,6 +9,10 @@
 [![welleng-tests Actions Status](https://github.com/jonnymaserati/welleng/workflows/welleng-tests/badge.svg)](https://github.com/jonnymaserati/welleng/actions)
 [![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.20968887-blue)](https://doi.org/10.5281/zenodo.20968887)
 
+> **This repository is in maintenance mode.** Defects are still fixed here. New
+> functionality is offered through version 2 of the [welleng API](https://api.welleng.org),
+> where the code has been rewritten to be easier to maintain, faster and more scalable.
+
 [welleng] is a collection of tools for Wells/Drilling Engineers, with a focus on well trajectory design and analysis.
 
 ## Features
@@ -106,26 +110,28 @@ cov = survey.err.errors.cov_NEVs       # NEV covariance per station
 > compares the two welleng paths (and so cancels any shared scale error); on
 > top of that, the gyro weight functions are now checked against the
 > *published* position covariances in SPE 90408-MS (Torkildsen et al. 2004)
-> Appendix E — the first non-self-referential validation of welleng's gyro
-> output. Example Models #1 (XY stationary), #3 (XY stationary→continuous
-> hybrid), #5 (XYZ stationary→continuous) and #6 (XYZ stationary) reproduce
-> the Appendix E covariances on ISCWSA Well #1 to within the paper's ±1%
-> acceptance (the hybrid to ~0.1%), and Model #3 also on Well #2. See
-> `tests/test_spe90408_appendix_e.py`. The propagation engine itself is
+> Appendix E. All six Example Models, on all three ISCWSA wells, reproduce
+> every value compared (492) within the paper's acceptance of 1%, or 2 units
+> where the value is below 200. See `tests/test_spe90408_appendix_e.py`,
+> which also states what the published values assume. The propagation engine is
 > independently exact — MWD `cov_NEVs` matches the ISCWSA reference to 5e-5.
 
 > **Analytic curve-hold-curve solver (welleng 0.14.0).** The `Connector`'s CLC
 > point-to-target case is now solved in closed form (Sawaryn 2021, SPE-204111-PA)
-> rather than iteratively — `sawaryn_analytical` returns *every* solution and the
-> minimum-measured-depth path in one batched eigenvalue solve (~0.02 ms/path),
-> with a radius sweep that maps the feasible-radius trade-off and the R1×R2
-> drillable region (fix one arc radius, read off the maximum usable other).
+> rather than iteratively: `solve_clc` returns every path to the target and the
+> shortest one (about 1 to 5 ms a pair), and `max_radius` the largest radius that
+> still reaches it.
 > **Breaking:** infeasible targets now raise rather than silently tightening below
 > the design DLS; opt-in `on_infeasible='max_radius'` returns the gentlest feasible
 > curve. Companion paper:
 > [doi:10.5281/zenodo.21130978](https://doi.org/10.5281/zenodo.21130978).
 
 ### New in 0.31
+
+> **If you use `Connector` or `solve_clc`, update to 0.31.4.** Where two directions are to be
+> joined over a leg that is short against the turn radius, earlier versions could miss the
+> short path and return one with a full loop, or raise an error. On made-up legs of 30 to 100 m
+> that turn at 1 degree per 30 m, 0.31.3 did so on 246 of 600.
 
 > **If you use `IscwsaClearance` or `MahalanobisClearance`, update to 0.31.3.** Earlier
 > versions could miss a place where two wells cross between survey stations, and report a
@@ -258,7 +264,10 @@ The [release notes](https://github.com/jonnymaserati/welleng/releases) list ever
   OVERSTATED the tolerable influx (~3% on the published example, ~8% on a steep gradient) —
   anti-conservative. Fixed, and the model is now versioned: pin
   `model_revision="spe-208788"` to reproduce any number computed with an earlier release.
-  The revision travels on the result alongside the influx temperature and column height it
+  The default is now `"standard-gravity"`, which weighs fluid columns at 0.051948 psi/ft per
+  ppg instead of the rounded 0.0521; pin `model_revision="bubble-state"` for the `drill_kick`
+  and `swab_kick` numbers of 0.31.3. The analytical solver and the kill sheet use the new
+  weight and take no revision. The revision travels on the result alongside the influx temperature and column height it
   resolved, so a stored calculation records what produced it.
 - **`SurveyComposition`** — tie a well's survey sections into one continuous survey with
   per-component-correct covariance carry across tool changes.
@@ -294,21 +303,18 @@ welleng is fuelled by copious amounts of coffee, so if you wish to supercharge d
 
 <a href="https://www.buymeacoffee.com/jonnymaserati" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/v2/arial-yellow.png" alt="Buy Me A Coffee" width="217px" ></a>
 
-## Cloud API
+## welleng API
 
-A hosted API for 3D well path planning is available at
-[welleng.org](https://api.welleng.org/api/docs). Solve CLC (curve-line-curve)
-paths via simple REST calls — no local install, no GPU required.
-
-- Batch solving (up to 100K pairs)
-- GPU-accelerated
-- Free tier available
-
-See the [interactive docs](https://api.welleng.org/api/docs) to try it out.
+New functionality is offered through version 2 of the [welleng API](https://api.welleng.org):
+well engineering calculations over HTTP or MCP, with no local install. It covers well paths
+and separation, pore and fracture pressure, kick tolerance, torque and drag, hydraulics and
+cementing, casing loads, and plug and abandonment. It needs a key: there is a free trial, and
+some calculations need a paid plan. The service is in beta, so check results before you rely
+on them; see its [changelog](https://api.welleng.org/v2/changelog).
 
 ## Documentation
 
-[Documentation] is available, though the library evolves quickly so the examples directory is often the best reference.
+[Documentation] is available; the examples directory is often the best reference.
 
 ## Tech
 

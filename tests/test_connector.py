@@ -1,3 +1,5 @@
+import warnings
+
 import pytest
 import numpy as np
 
@@ -468,3 +470,50 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+@pytest.mark.parametrize("unit, needed", [("meters", "13.75 deg/30 m"),
+                                          ("feet", "45.84 deg/100 ft")])
+def test_a_target_inside_the_design_turn_is_warned_about(unit, needed):
+    """50 out and 100 down from vertical: the one arc that reaches it has a
+    radius of (50**2 + 100**2) / (2 * 50) = 125."""
+    kwargs = dict(pos1=[0, 0, 0], vec1=[0, 0, 1], pos2=[50, 0, 100], unit=unit)
+    with pytest.warns(UserWarning, match=f"needs {needed}"):
+        c = Connector(dls_design=3.0, **kwargs)
+    assert c.radius_critical == pytest.approx(125.0)
+    np.testing.assert_allclose(c.pos_target, [50, 0, 100])
+
+
+def test_a_direction_too_far_for_the_measured_depth_is_warned_about():
+    with pytest.warns(UserWarning, match="needs 18 deg/30 m"):
+        Connector(pos1=[0, 0, 0], vec1=[0, 0, 1], md2=100, inc2=60, azi2=0,
+                  dls_design=3.0)
+
+
+@pytest.mark.parametrize("dls, pos2", [
+    (None, [50, 0, 100]),       # the least curvature is asked for
+    (1e-8, [50, 0, 100]),
+    (3.0, [50, 0, 1000]),       # within the design
+])
+def test_no_warning_where_the_design_is_kept_or_not_set(dls, pos2):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        Connector(pos1=[0, 0, 0], vec1=[0, 0, 1], pos2=pos2, dls_design=dls)
+
+
+@pytest.mark.parametrize("unit, per", [("meters", 30.0), ("feet", 100.0)])
+@pytest.mark.parametrize("end", [
+    dict(pos2=[300.0, 0.0, 2000.0]),                            # curve, hold
+    dict(pos2=[300.0, 100.0, 2000.0], vec2=[0.0, 0.0, 1.0]),    # curve, hold, curve
+    dict(pos2=[300.0, 0.0, 300.0]),                             # one tighter arc
+    dict(vec2=[1.0, 0.0, 0.0]),                                 # a direction only
+    dict(vec2=[1.0, 0.0, 0.0], md2=150.0),                      # and a depth
+])
+def test_dls_is_in_the_units_of_the_design(unit, per, end):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        c = Connector(pos1=[0.0, 0.0, 0.0], vec1=[0.0, 0.0, 1.0], unit=unit,
+                      dls_design=3.0, **end)
+    assert c.dls == pytest.approx(np.degrees(c.dogleg) / c.dist_curve * per)
+    if c.method == "curve_hold_curve":
+        assert c.dls == pytest.approx(3.0) and c.dls2 == pytest.approx(3.0)
