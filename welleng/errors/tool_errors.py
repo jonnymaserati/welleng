@@ -600,6 +600,7 @@ class ToolError:
                     header=self.em['header'],
                     errors=self,
                 )
+        self._one_source_per_section()
 
         shape = (len(self.e.survey_rad), 3, 3)
         #: The first station's own attitude error over half its first leg, added
@@ -654,6 +655,35 @@ class ToolError:
         sr = np.array(self.e.survey_rad, dtype=float)
         sr[:, 2] -= float(getattr(self.e.survey.header, "convergence", 0.0) or 0.0)
         self.cov_HLAs = NEV_to_HLA(sr, self.cov_NEVs)
+
+    def _one_source_per_section(self):
+        """Replace each error that is independent between sections of the
+        survey (a gyro initialisation, and the random walk after it) by one
+        source per section, named ``"<code> [1]"``, ``"<code> [2]"`` and so on.
+
+        A source is then one error over the whole survey, as its vectors
+        ``e_NEV`` and ``sigma_e_NEV`` have it, for everything that reads them.
+        An error with one section keeps its name."""
+        errors = {}
+        for name, src in self.errors.items():
+            sections = getattr(src, "sections", None)
+            if sections is None or len(sections) < 2:
+                errors[name] = src
+                continue
+            for k, (start, stop) in enumerate(sections, 1):
+                e_DIA, e_NEV, e_NEV_star = (
+                    np.zeros_like(v) for v in (src.e_DIA, src.e_NEV, src.e_NEV_star))
+                for new, old in ((e_DIA, src.e_DIA), (e_NEV, src.e_NEV),
+                                 (e_NEV_star, src.e_NEV_star)):
+                    new[start:stop] = old[start:stop]
+                sigma = self.e._sigma_e_NEV_systematic(e_NEV, e_NEV_star)
+                code = f"{name} [{k}]"
+                errors[code] = type(src)(
+                    code, src.propagation, e_DIA,
+                    np.einsum('ni,nj->nij', e_DIA, e_DIA),
+                    e_NEV, e_NEV_star, sigma,
+                    np.einsum('ni,nj->nij', sigma, sigma))
+        self.errors = errors
 
     def _tie_station_cov(self, model):
         """The first station's own attitude error over half its first leg, as an
