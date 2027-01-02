@@ -870,9 +870,10 @@ def _close_paths(h, beta, s1, s2, t1, t4, dp, R1, R2, iters=20):
         step *= np.minimum(1.0, 0.2 / np.maximum(big, 1e-300))[:, None]
         moved = np.zeros(len(todo), bool)
 
-        def take(rest, step, cuts):
-            """Move each of ``rest`` by the longest of ``cuts`` of its step
-            that brings the end of its path nearer the target."""
+        def take(rest, step, cuts, least=1.0):
+            """Move each of ``rest`` by the one of ``cuts`` of its step that
+            brings the end of its path nearest the target, if that is below
+            ``least`` of the distance now."""
             if not len(rest):
                 return
             i = np.repeat(todo[rest], len(cuts))
@@ -884,19 +885,21 @@ def _close_paths(h, beta, s1, s2, t1, t4, dp, R1, R2, iters=20):
             gap_n, T1n, T2n = _path_gap(
                 h_new, b_new, s1[i], s2[i], t1, t4, dp, R1, R2)
             n = _length(gap_n)
-            good = (n < size[i]).reshape(len(rest), -1)
-            hit = good.any(axis=1)
-            m = (np.arange(len(rest))*len(cuts) + good.argmax(axis=1))[hit]
+            n = np.where(np.isfinite(n), n, np.inf)
+            m = (np.arange(len(rest))*len(cuts)
+                 + n.reshape(len(rest), -1).argmin(axis=1))
+            hit = n[m] < least * size[todo[rest]]
+            m = m[hit]
             j = todo[rest[hit]]
             h[j], beta[j], gap[j], size[j] = h_new[m], b_new[m], gap_n[m], n[m]
             T1[j], T2[j] = T1n[m], T2n[m]
             moved[rest[hit]] = True
 
         rest = np.flatnonzero(ok)
-        take(rest, step[rest], np.ones(1))
+        take(rest, step[rest], np.ones(1), least=0.5)
         rest = np.flatnonzero(ok & ~moved)
         if len(rest):                           # shorten a step that overshoots
-            take(rest, step[rest], 0.25**np.arange(1, 9))
+            take(rest, step[rest], 0.5**np.arange(0, 14))
         rest = np.flatnonzero(ok & ~moved)
         rest = rest[size[todo[rest]] < 1e-4 * scale]
         if len(rest):
@@ -915,32 +918,70 @@ def _short_leg_starts(t1, t4, dp, R1, R2):
     nearly straight, or ``None`` for any other leg.
 
     There the roots of Eq. 15 lose their digits, as the radii are the largest
-    lengths in it and the leg the smallest. To second order in the turns the
-    path is a pair of quadratics in lengths of the size of the leg. With ``l``
-    along ``t1`` and ``y`` across it to the target, ``u`` and ``w`` the slopes
-    of the hold and of ``t4``, and ``x1``, ``x2`` the arc lengths (negative:
-    what a nearly full turn lacks of one)::
+    lengths in it and the leg the smallest. :func:`_second_order_paths` gives
+    the paths to second order in the turns, in lengths of the size of the leg,
+    and :func:`_close_short_leg` closes them.
 
-        l = x1 + beta + x2
-        y = x1 u/2 + beta u + x2 (u + w)/2
-        |x1| = R1 |u|,  |x2| = R2 |w - u|
+    Where a turn or the hold is short, several solutions lie close together
+    (some with a hold below 0) and the terms left out can hide one behind
+    another. The second-order equations are then solved again with the
+    constants that make them exact at a solution found, so its neighbours
+    follow.
 
-    With ``s = (beta + l)/2`` and ``g = x2/2`` the first two give ``u = (y - g
-    w)/s``, and the others a quadratic in ``g`` each::
-
-        ((l - s - g) s)^2 = R1^2 |y - g w|^2 / 4
-        (g s)^2 = R2^2 |(s + g) w - y|^2 / 4
-
-    Their resultant is a polynomial in ``s`` alone. Returns the hold
-    directions, the holds and the signs of the two arcs.
+    Returns the hold directions, the holds and the signs of the two arcs.
     """
     size = np.linalg.norm(dp)
-    w = t4 - (t4 @ t1)*t1
-    y = (dp - (dp @ t1)*t1) / size
     if size > R1 + R2 or t4 @ t1 < 0.9:
         return None
-    ln = float(dp @ t1) / size
-    r1, r2 = R1/size, R2/size
+    d, r1, r2 = dp/size, R1/size, R2/size
+    w = t4 - (t4 @ t1)*t1
+    ln = float(d @ t1)
+    first = _second_order_paths(d - ln*t1, w, ln, r1, r2)
+    if first is None:
+        return None
+    h, b, x1, x2 = _close_short_leg(*first, t1, t4, d, r1, r2)
+    u = h - (h @ t1)[:, None]*t1
+    short = np.minimum(np.minimum(np.abs(x1), np.abs(x2)), np.abs(b)) < 0.1
+    short &= np.abs(x1) + np.abs(b) + np.abs(x2) < 10.0
+    _, one = np.unique(np.round(np.column_stack([x1, b, x2])[short], 1),
+                       axis=0, return_index=True)
+    more = []
+    for i in np.flatnonzero(short)[one]:
+        n1, n2 = np.linalg.norm(u[i]), np.linalg.norm(w - u[i])
+        near = _second_order_paths(
+            (x1[i]/2 + b[i] + x2[i]/2)*u[i] + x2[i]/2*w, w, x1[i] + b[i] + x2[i],
+            abs(x1[i])/n1 if n1 > 1e-9 else r1, abs(x2[i])/n2 if n2 > 1e-9 else r2)
+        if near is not None:
+            more.append(near)
+    if more:
+        found = _close_short_leg(
+            *(np.concatenate(v) for v in zip(*more)), t1, t4, d, r1, r2)
+        h, b, x1, x2 = (np.concatenate(v) for v in zip((h, b, x1, x2), found))
+    ok = b > -1e-6                      # a hold below 0 is no path
+    return (h[ok], b[ok]*size,
+            np.copysign(1.0, x1[ok]), np.copysign(1.0, x2[ok]))
+
+
+def _second_order_paths(y, w, ln, r1, r2):
+    """The paths of a nearly straight leg to second order in the turns.
+
+    With ``ln`` along the first tangent and ``y`` across it to the target,
+    ``u`` and ``w`` the slopes of the hold and of the last tangent, and ``x1``,
+    ``x2`` the arc lengths (negative: what a nearly full turn lacks of one)::
+
+        ln = x1 + b + x2
+        y = x1 u/2 + b u + x2 (u + w)/2
+        |x1| = r1 |u|,  |x2| = r2 |w - u|
+
+    With ``s = (b + ln)/2`` and ``g = x2/2`` the first two give ``u = (y - g
+    w)/s``, and the others a quadratic in ``g`` each::
+
+        ((ln - s - g) s)^2 = r1^2 |y - g w|^2 / 4
+        (g s)^2 = r2^2 |(s + g) w - y|^2 / 4
+
+    Their resultant is a polynomial in ``s`` alone. Returns ``u, x1, b, x2``,
+    or ``None`` where there are none.
+    """
     yy, yw, ww = float(y @ y), float(y @ w), float(w @ w)
     mul, add = np.polymul, np.polyadd
     a1, b1, c1 = (np.array([1.0, 0.0, -r1**2*ww/4]),
@@ -971,9 +1012,60 @@ def _short_leg_starts(t1, t4, dp, R1, R2):
             + np.abs(np.abs(ln - s - g) - r1*_length(u)/2))
     ok = np.isfinite(miss) & (miss < 0.3) & (_length(u) < 1.0)
     s, g, u = s[ok], g[ok], u[ok]
-    h = t1 + u
-    return (h / _length(h)[:, None], np.maximum(2*s - ln, 0.0)*size,
-            np.copysign(1.0, ln - s - g), np.copysign(1.0, g))
+    return (u, 2*(ln - s - g), 2*s - ln, 2*g) if len(s) else None
+
+
+def _close_short_leg(u, x1, b, x2, t1, t4, d, r1, r2, iters=12):
+    """Newton for the paths of a short leg, in lengths of the leg.
+
+    The length of a turn is that of ``h - t1``, which has no derivative where
+    it is 0. With the two turns (``x = 2 R tan(alpha/2)``) as unknowns beside
+    the hold ``b`` and its direction ``h``, every equation is a polynomial::
+
+        x1 (t1 + h)/2 + b h + x2 (h + t4)/2 = d
+        x1^2 |h + t1|^2 / 4 = r1^2 |h - t1|^2
+        x2^2 |h + t4|^2 / 4 = r2^2 |h - t4|^2
+        |h| = 1
+
+    Returns the directions, the holds and the two turns.
+    """
+    eps = 1.0 / max(r1, r2)
+    u, w = u/eps, (t4 - t1)/eps                 # h = t1 + eps u
+    k1, k2 = (r1*eps)**2, (r2*eps)**2
+    n = len(u)
+    eye = np.eye(3)
+    for _ in range(iters):
+        h = t1 + eps*u
+        v, p1, p4 = u - w, h + t1, h + t4
+        q1, q4 = np.sum(p1**2, axis=1)/4, np.sum(p4**2, axis=1)/4
+        J, F = np.zeros((n, 6, 6)), np.empty((n, 6))
+        J[:, :3, :3] = eps*(x1/2 + b + x2/2)[:, None, None]*eye
+        J[:, :3, 3], J[:, :3, 4], J[:, :3, 5] = p1/2, h, p4/2
+        F[:, :3] = (x1[:, None]*p1/2 + b[:, None]*h + x2[:, None]*p4/2 - d)
+        J[:, 3, :3] = eps*(x1**2/2)[:, None]*p1 - 2*k1*u
+        J[:, 3, 3] = 2*x1*q1
+        F[:, 3] = x1**2*q1 - k1*np.sum(u**2, axis=1)
+        J[:, 4, :3] = eps*(x2**2/2)[:, None]*p4 - 2*k2*v
+        J[:, 4, 5] = 2*x2*q4
+        F[:, 4] = x2**2*q4 - k2*np.sum(v**2, axis=1)
+        J[:, 5, :3] = 2*h
+        F[:, 5] = 2*(u @ t1) + eps*np.sum(u**2, axis=1)
+        J[:, :3] /= eps
+        F[:, :3] /= eps
+        try:
+            step = np.linalg.solve(J + 1e-14*np.eye(6), -F[..., None])[..., 0]
+        except np.linalg.LinAlgError:
+            break
+        most = np.abs(step).max(axis=1)
+        step *= np.where(np.isfinite(most), np.minimum(1.0, 1.0/np.maximum(
+            most, 1e-300)), 0.0)[:, None]
+        step = np.nan_to_num(step)
+        u, x1, b, x2 = (u + step[:, :3], x1 + step[:, 3], b + step[:, 4],
+                        x2 + step[:, 5])
+        if np.abs(step).max(initial=0.0) < 1e-13:
+            break
+    h = t1 + eps*u
+    return h / _length(h)[:, None], b, x1, x2
 
 
 def _solve_paths(p1, t1, p4, t4, R1, R2):
@@ -1058,8 +1150,8 @@ def _solve_paths(p1, t1, p4, t4, R1, R2):
             # that do not belong together, lead nowhere
             near = (size > 0) & (gap < 1e-3 * scale)
             start = _short_leg_starts(t1, t4, dp, R1, R2)
-            if start is not None and L < 0.1 * min(R1, R2):
-                near &= h @ t1 < 0.95           # the others are in ``start``
+            if start is not None and L < 0.3 * min(R1, R2):
+                near &= h @ t1 < 0.99           # the others are in ``start``
             h, b, s1, s2 = h[near], b[near], s1[near], s2[near]
             if start is not None:
                 h, b = np.concatenate([h, start[0]]), np.append(b, start[1])
@@ -1209,7 +1301,9 @@ def solve_clc(p1, t1, p4, t4, R1, R2=None, return_all=False):
         Each dict also carries ``possibly_incomplete`` (bool), the same for
         every solution of the call: True when a returned arc turns within
         1 degree of pi, a real root of Eq. 15 gave no path, or a path was
-        followed to near the target and not to it.
+        followed to near the target and not to it. The short path can be the
+        one missing where a turn and the hold are each below about 1/1000 of
+        the leg.
 
     Notes
     -----

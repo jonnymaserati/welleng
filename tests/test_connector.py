@@ -506,6 +506,8 @@ def test_no_warning_where_the_design_is_kept_or_not_set(dls, pos2):
     dict(pos2=[300.0, 0.0, 2000.0]),                            # curve, hold
     dict(pos2=[300.0, 100.0, 2000.0], vec2=[0.0, 0.0, 1.0]),    # curve, hold, curve
     dict(pos2=[300.0, 0.0, 300.0]),                             # one tighter arc
+    dict(vec2=[1.0, 0.0, 0.0]),                                 # a direction only
+    dict(vec2=[1.0, 0.0, 0.0], md2=150.0),                      # and a depth
 ])
 def test_dls_is_in_the_units_of_the_design(unit, per, end):
     with warnings.catch_warnings():
