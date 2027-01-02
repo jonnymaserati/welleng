@@ -9,6 +9,10 @@
 [![welleng-tests Actions Status](https://github.com/jonnymaserati/welleng/workflows/welleng-tests/badge.svg)](https://github.com/jonnymaserati/welleng/actions)
 [![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.20968887-blue)](https://doi.org/10.5281/zenodo.20968887)
 
+> **This repository is in maintenance mode.** Defects are still fixed here. New
+> functionality is offered through the [welleng API](https://api.welleng.org), where the
+> code has been rewritten to be easier to maintain, faster and more scalable.
+
 [welleng] is a collection of tools for Wells/Drilling Engineers, with a focus on well trajectory design and analysis.
 
 ## Features
@@ -256,8 +260,9 @@ The [release notes](https://github.com/jonnymaserati/welleng/releases) list ever
   anti-conservative. Fixed, and the model is now versioned: pin
   `model_revision="spe-208788"` to reproduce any number computed with an earlier release.
   The default is now `"standard-gravity"`, which weighs fluid columns at 0.051948 psi/ft per
-  ppg instead of the rounded 0.0521; pin `model_revision="bubble-state"` for the numbers of
-  0.31.3. The revision travels on the result alongside the influx temperature and column height it
+  ppg instead of the rounded 0.0521; pin `model_revision="bubble-state"` for the `drill_kick`
+  and `swab_kick` numbers of 0.31.3. The analytical solver and the kill sheet use the new
+  weight and take no revision. The revision travels on the result alongside the influx temperature and column height it
   resolved, so a stored calculation records what produced it.
 - **`SurveyComposition`** — tie a well's survey sections into one continuous survey with
   per-component-correct covariance carry across tool changes.
@@ -307,7 +312,7 @@ See the [interactive docs](https://api.welleng.org/api/docs) to try it out.
 
 ## Documentation
 
-[Documentation] is available, though the library evolves quickly so the examples directory is often the best reference.
+[Documentation] is available; the examples directory is often the best reference.
 
 ## Tech
 

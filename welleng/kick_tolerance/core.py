@@ -127,7 +127,7 @@ MODEL_REVISIONS = {
     # simplification (1) explicitly excludes ("the gas column does not fill the
     # entire open hole") -- and at the column-mean temperature. Do not select it
     # for new work. Retained only so a number issued under 0.26.0 stays
-    # reproducible; `bubble-state` is the default and the validated basis.
+    # reproducible.
     "column-mean-2026": "SUPERSEDED. Influx gas at a whole-open-hole gas-gradient "
                         "pressure and the column-mean temperature "
                         "(welleng 0.26.0). Reproducibility only.",
