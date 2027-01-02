@@ -37,6 +37,9 @@ def _well_a(p_apl):
         P_lot=15.0, P_apl=p_apl, D_td=4500.0, D_lot=3000.0,
         T_s=150.0, T_td=150.0, V_dpa=V_DPA_A,
         Z_s=1.0, Z_td=1.0, rho_gas_s=1.9,              # Santos: Z=1, rho_k=1.9 ppg
+        # the 235 psi was worked back with this revision's 0.0521 psi/ft per ppg;
+        # at standard gravity the same inputs give 50.61 bbl, 0.6% below the print
+        model_revision="bubble-state",
     )
 
 

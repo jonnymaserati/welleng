@@ -820,6 +820,7 @@ def _path_gap(h, beta, s1, s2, t1, t4, dp, R1, R2):
     ``T`` is negative.
     """
     def half(sign, t):
+        """Tangent of half the turn between ``h`` and ``t``."""
         return sign * (_length(h - t)
                        / np.maximum(_length(h + t), 1e-150))
     T1, T2 = half(s1, t1), half(s2, t4)
