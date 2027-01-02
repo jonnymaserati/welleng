@@ -33,6 +33,7 @@ https://geomag.bgs.ac.uk/web_service/GMModels/help/parameters
 """
 
 import json
+import numbers
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -221,13 +222,26 @@ def local_field(latitude, longitude, altitude=0.0, date=None):
 
 def _decimal_year(date):
     """A decimal year from a float year or a ``yyyy-mm-dd`` string."""
-    if isinstance(date, (int, float)):
+    if isinstance(date, numbers.Real):
         return float(date)
     from datetime import date as _d
     y, m, d = (int(x) for x in str(date).split("-")[:3])
     start = _d(y, 1, 1).toordinal()
     frac = (_d(y, m, d).toordinal() - start) / (_d(y + 1, 1, 1).toordinal() - start)
     return y + frac
+
+
+def _iso_date(date):
+    """``yyyy-mm-dd`` from a decimal year or a date: the service takes no other."""
+    if isinstance(date, numbers.Real):
+        from datetime import date as _d, timedelta
+        year = int(np.floor(date))
+        start = _d(year, 1, 1)
+        days = (_d(year + 1, 1, 1) - start).days
+        # to the nearest day, and not into the next year
+        n = min(round((float(date) - year) * days), days - 1)
+        return (start + timedelta(days=n)).isoformat()
+    return str(date)[:10]
 
 
 def _build_url(
@@ -247,7 +261,7 @@ def _build_url(
         "format": "json",
     }
     if date is not None:
-        params["date"] = date
+        params["date"] = _iso_date(date)
     return (
         f"{BGS_GEOMAG_URL}/{model}/{revision}?"
         f"{urllib.parse.urlencode(params)}"
@@ -296,7 +310,9 @@ def lookup_field(
         Height in METRES above the WGS84 spheroid (negative below — e.g. a
         subsea wellhead). Converted to the service's km at the wire.
     date : str or float, optional
-        ``yyyy-mm-dd`` or a decimal year. Omitted -> the model epoch.
+        ``yyyy-mm-dd`` or a decimal year. Omitted -> the model epoch. The
+        service works to the day, so a decimal year goes to it as the
+        nearest day.
     model : str
         ``'wmm'`` (default) or ``'igrf'`` (historic; BGS only).
     revision : str
