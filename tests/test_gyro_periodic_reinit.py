@@ -1,30 +1,16 @@
-"""SPE 90408 App. C box-11 / min_D periodic re-initialisation (opt-in switch).
+"""The opt-in switch ``periodic_reinit``: a continuous gyro survey stopped
+every ``min_dist_between_initialisations`` to gyrocompass again (Definition of
+the ISCWSA Error Model Rev 5.13, section 7.3, point 12).
 
-Box 11 of the gyro implementation flow chart re-initialises a continuous
-survey every ``min_D`` along-hole, splitting an uninterrupted continuous run
-into consecutive ~min_D sections each surveyed independently, to bound the
-drift / random-walk growth (author's recommendation, Ekseth).
+It is off by default and no published result exists to check it against, so
+these tests pin what it does and what it says, not covariance values. It is not
+the rule of SPE 90408 for the minimum distance between initialisations, which
+``test_spe90408_appendix_e.py`` checks against the published values.
 
-This feature is **opt-in, default OFF, and UNVALIDATED**: no SPE 90408
-Appendix E test well exercises a genuine box-11 within-run re-init bounded by
-the recommended min_D (the engine's validated path is unchanged), so there is
-no published reference to check the ON path against. These tests therefore pin
-the **mechanism and the safety rails**, not absolute covariance values:
-
-  1. Default OFF is silent and byte-identical (no min_D in the tool params).
-  2. OFF but a continuous section actually runs longer than min_D -> a one-shot
-     advisory points at the switch; the covariance is UNCHANGED (warn-only).
-  3. ON -> the experimental/unverifiable warning fires AND the continuous
-     recurrence accumulation resets at ~min_D (a fresh ~min_D segment starts).
-  4. ON but no section reaches min_D -> byte-identical to OFF (nothing to do).
-  5. ON without a usable min_D -> a no-op warning; default output returned.
-
-All warnings are warn-and-continue (RuntimeWarning); none is fatal. The
-stationary-init carry is deliberately NOT touched by box 11 (its weights --
-``Tan(Inc)``, ``1/Cos(Inc)`` -- diverge at high inclination, which is why the
-validated carry freezes them at the gate; see
-``ToolError._carry_per_section``). The finite box-11 effect lives in the
-continuous recurrence reset (``ToolError._call_interpreter_recurrence``).
+  1. Off, it is silent and changes nothing, however long the continuous run.
+  2. On, it warns, and the drift and random walk restart every minimum distance.
+  3. On, with no run that long, it changes nothing.
+  4. On, with no minimum distance, it warns and does nothing.
 """
 from __future__ import annotations
 
@@ -51,7 +37,7 @@ def _well(td_m: float) -> Survey:
     """Synthetic build-and-hold well: build to 30 deg by ~600 m (crossing the
     17 deg gate ~340 m), then hold 30 deg to ``td_m``. A single continuous
     section above the gate of ~(td_m - 340) m."""
-    md = np.arange(0.0, td_m + 1.0, STEP)
+    md = np.arange(0.0, td_m + 1.0, STEP)  # grid-lint: ok survey stations
     inc = np.clip(md / 20.0, 0.0, 30.0)
     azi = np.full_like(md, 45.0)
     sh = SurveyHeader(latitude=60.0, azi_reference="true")
@@ -103,19 +89,18 @@ def test_default_off_is_silent():
     assert not any("min_D" in m or "re-init" in m for m in msgs)
 
 
-def test_off_rail_warns_and_is_byte_identical():
-    """OFF + a section longer than min_D -> advisory pointing at the switch,
-    but the covariance is byte-identical to the no-min_D default."""
+def test_off_is_silent_past_the_minimum_distance():
+    """A survey above its initialisation inclination keeps its initialisation
+    whatever the distance (SPE 90408-PA, p. 11), so a long run is no warning."""
     survey = _well(4000.0)
     cov_plain, _ = _run(_wire(survey, {}))
-
     te = _wire(survey, {"min_dist_between_initialisations": MIN_D})
     with warnings.catch_warnings(record=True) as rec:
         warnings.simplefilter("always")
-        cov_rail, _ = _run(te)
-    assert te._min_D is None    # OFF: feature NOT applied
-    assert any("exceeds min_D" in str(w.message) for w in rec)
-    np.testing.assert_array_equal(cov_plain, cov_rail)
+        cov, _ = _run(te)
+    assert te._min_D is None
+    assert not [w for w in rec if "initialisation" in str(w.message)]
+    np.testing.assert_array_equal(cov_plain, cov)
 
 
 def test_enabled_emits_experimental_warning():
@@ -138,7 +123,7 @@ def test_enabled_without_min_D_is_noop():
 def test_recurrence_resets_at_min_D():
     """The continuous recurrence (GXY-GD drift) accumulates monotonically with
     the flag OFF, and RE-INITS (drops to zero, then re-accumulates) at ~min_D
-    with the flag ON -- the box-11 mechanism."""
+    with the flag ON."""
     survey = _well(4000.0)
     md = np.asarray(survey.md)
     inc = np.asarray(survey.inc_rad)
@@ -164,7 +149,7 @@ def test_recurrence_resets_at_min_D():
     assert np.all(np.isfinite(e_on))
 
     drops = [k for k in above[1:] if e_on[k] == 0.0 and e_on[k - 1] > 0.0]
-    assert drops, "box-11 re-init did not reset the recurrence accumulation"
+    assert drops, "the re-init did not reset the recurrence accumulation"
     reinit_k = drops[0]
     # the reset lands within one survey step of min_D past the section start
     seg_start = md[above[0] - 1]
@@ -178,7 +163,7 @@ def test_recurrence_resets_at_min_D():
 
 def test_no_long_section_unchanged_when_enabled():
     """Enabling the feature on a well whose continuous section is SHORTER than
-    min_D changes nothing (box 11 has no boundary to fire at)."""
+    min_D changes nothing."""
     survey = _well(1500.0)        # section above the gate ~1160 m < min_D
     cov_off, _ = _run(_wire(survey, {}))
     te_on = _wire(survey, {"min_dist_between_initialisations": MIN_D,

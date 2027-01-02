@@ -1548,10 +1548,9 @@ class ErrorModel():
         in ``_e_NEV`` as ``(drdp[:,0]+drdp[:,9])*D + ...``. This is the N+/-1
         ("station above and below") variant, NOT the N-2/N-1 ("two previous")
         variant. It is the variant that reproduces the ISCWSA MWD reference to
-        ~5e-5 (tests/test_iscwsa_mwd_error.py); SPE 90408 gyro Appendix E may
-        use the other interpretation, contributing to its ~0.6% inter-
-        implementation residual. See the welleng validation notes ("Known
-        differences") and ISCWSA "Test Profile Differences" (CDR-SM-03).
+        ~5e-5 (tests/test_iscwsa_mwd_error.py) and the published gyro
+        covariances of SPE 90408 within its 1 %
+        (tests/test_spe90408_appendix_e.py).
         '''
         if getattr(self.survey.header, 'dp_basis', 'balanced_tangent') \
                 == 'min_curve':

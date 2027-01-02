@@ -106,20 +106,17 @@ cov = survey.err.errors.cov_NEVs       # NEV covariance per station
 > compares the two welleng paths (and so cancels any shared scale error); on
 > top of that, the gyro weight functions are now checked against the
 > *published* position covariances in SPE 90408-MS (Torkildsen et al. 2004)
-> Appendix E — the first non-self-referential validation of welleng's gyro
-> output. Example Models #1 (XY stationary), #3 (XY stationary→continuous
-> hybrid), #5 (XYZ stationary→continuous) and #6 (XYZ stationary) reproduce
-> the Appendix E covariances on ISCWSA Well #1 to within the paper's ±1%
-> acceptance (the hybrid to ~0.1%), and Model #3 also on Well #2. See
-> `tests/test_spe90408_appendix_e.py`. The propagation engine itself is
+> Appendix E. All six Example Models, on all three ISCWSA wells, reproduce
+> every value compared (492) within the paper's acceptance of 1%, or 2 units
+> where the value is below 200. See `tests/test_spe90408_appendix_e.py`,
+> which also states what the published values assume. The propagation engine is
 > independently exact — MWD `cov_NEVs` matches the ISCWSA reference to 5e-5.
 
 > **Analytic curve-hold-curve solver (welleng 0.14.0).** The `Connector`'s CLC
 > point-to-target case is now solved in closed form (Sawaryn 2021, SPE-204111-PA)
-> rather than iteratively — `sawaryn_analytical` returns *every* solution and the
-> minimum-measured-depth path in one batched eigenvalue solve (~0.02 ms/path),
-> with a radius sweep that maps the feasible-radius trade-off and the R1×R2
-> drillable region (fix one arc radius, read off the maximum usable other).
+> rather than iteratively: `solve_clc` returns every path to the target and the
+> shortest one (about 1 to 4 ms a pair), and `max_radius` the largest radius that
+> still reaches it.
 > **Breaking:** infeasible targets now raise rather than silently tightening below
 > the design DLS; opt-in `on_infeasible='max_radius'` returns the gentlest feasible
 > curve. Companion paper:
@@ -258,7 +255,9 @@ The [release notes](https://github.com/jonnymaserati/welleng/releases) list ever
   OVERSTATED the tolerable influx (~3% on the published example, ~8% on a steep gradient) —
   anti-conservative. Fixed, and the model is now versioned: pin
   `model_revision="spe-208788"` to reproduce any number computed with an earlier release.
-  The revision travels on the result alongside the influx temperature and column height it
+  The default is now `"standard-gravity"`, which weighs fluid columns at 0.051948 psi/ft per
+  ppg instead of the rounded 0.0521; pin `model_revision="bubble-state"` for the numbers of
+  0.31.3. The revision travels on the result alongside the influx temperature and column height it
   resolved, so a stored calculation records what produced it.
 - **`SurveyComposition`** — tie a well's survey sections into one continuous survey with
   per-component-correct covariance carry across tool changes.
