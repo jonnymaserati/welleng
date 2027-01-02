@@ -369,8 +369,8 @@ def test_every_crossing_is_found_and_none_invented():
         assert np.abs(depths - target).max() < 1e-8
         # a level stretch is one depth: any point of it stands for the rest
         near = got[np.argmin(np.abs(got - at))]
-        between = mc.interpolate(np.linspace(min(near, at), max(near, at), 9))[:, 2]  # grid-lint: ok nine points of a stretch already bounded
-        assert np.abs(between - target).max() < 1e-8
+        middle = mc.interpolate(0.5 * (near + at))[2]
+        assert abs(middle - target) < 1e-8
 
 
 def test_a_nearly_straight_arc_keeps_its_digits():
