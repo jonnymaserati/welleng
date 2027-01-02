@@ -147,8 +147,9 @@ def test_bundled_wmm_not_expired():
 def _erd_survey(lat=71.0, lon=25.0, reach_n=5000.0, reach_e=3000.0, tvd=3500.0):
     import welleng as we
     n = 200
-    md = np.linspace(0, np.hypot(reach_n, reach_e) + tvd, n)  # grid-lint: ok made-up stations
-    inc = np.clip(np.linspace(0, 88, n), 0, 90)  # grid-lint: ok made-up stations
+    md = np.linspace(  # grid-lint: ok made-up stations
+        0, np.hypot(reach_n, reach_e) + tvd, n)
+    inc = np.linspace(0, 88, n)  # grid-lint: ok made-up stations
     azi = np.full(n, np.degrees(np.arctan2(reach_e, reach_n)))
     sh = we.survey.SurveyHeader(
         name="erd", azi_reference="grid", latitude=lat, longitude=lon,

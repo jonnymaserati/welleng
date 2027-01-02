@@ -379,3 +379,29 @@ def test_a_nearly_straight_arc_keeps_its_digits():
     for x in (0.001, 0.5, 50.0, 99.0):
         np.testing.assert_allclose(
             mc.interpolate_tvd(mc.interpolate(x)[2]), [x], atol=1e-9)
+
+
+@pytest.mark.parametrize("short_of_180", [5.0, 0.1, 1e-3, 1e-5])
+def test_a_leg_that_almost_turns_back(short_of_180):
+    """Against the circular arc in 60-digit arithmetic. The turn angle had lost
+    enough digits at 1e-5 degrees for an error of 1.9 m over 300 m."""
+    import mpmath as mp
+
+    from welleng.utils import MinCurve
+
+    length = 300.0
+    inc = np.radians([70.0, 110.0 - short_of_180])
+    azi = np.radians([20.0, 200.0])
+    with mp.workdps(60):
+        u, v = (mp.matrix([mp.sin(i) * mp.cos(a), mp.sin(i) * mp.sin(a), mp.cos(i)])
+                for i, a in zip(map(mp.mpf, map(float, inc)),
+                                map(mp.mpf, map(float, azi))))
+        turn = 2 * mp.atan2(mp.norm(v - u), mp.norm(v + u))
+        w = (v - u * mp.cos(turn)) / mp.sin(turn)
+        want = [
+            np.array([float(k) for k in length / turn * (
+                mp.sin(f * turn) * u + (1 - mp.cos(f * turn)) * w)])
+            for f in (mp.mpf(1) / 2, 1)]
+    leg = MinCurve(np.array([0.0, length]), inc, azi, frame="nev")
+    assert np.linalg.norm(leg.interpolate(length / 2) - want[0]) < 1e-6
+    assert np.linalg.norm(leg.poss[-1] - want[1]) < 1e-6

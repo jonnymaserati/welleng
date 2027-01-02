@@ -27,13 +27,24 @@ def get_dogleg(inc1, azi1, inc2, azi2):
     # mathematically <= 1, but FP rounding can push it a few ulps past 1.0 at
     # the antiparallel edge (a horizontal 180 deg turn: inc1==inc2==90, azi
     # differing by 180), where sqrt of >1 -> arcsin NaN. The clamp makes that
-    # exact-pi U-turn return pi instead of NaN (welleng #307). No effect on any
-    # in-domain value.
-    return 2.0 * np.arcsin(np.sqrt(np.clip(
-        np.sin((inc2 - inc1) / 2) ** 2
-        + np.sin(inc1) * np.sin(inc2) * np.sin((azi2 - azi1) / 2) ** 2,
+    # exact-pi U-turn return pi instead of NaN (welleng #307).
+    half_azi = np.sin((azi2 - azi1) / 2) ** 2
+    hav = np.clip(
+        np.sin((inc2 - inc1) / 2) ** 2 + np.sin(inc1) * np.sin(inc2) * half_azi,
+        0.0, 1.0,
+    )
+    dogleg = 2.0 * np.arcsin(np.sqrt(hav))
+    if not np.any(hav > 0.99):
+        return dogleg
+    # Within ~11 deg of a reversal arcsin loses digits, and the leg's length
+    # scales with the tangent of half the angle: take what is left of pi from
+    # the cosine, a sum of two positive terms.
+    left = 2.0 * np.arcsin(np.sqrt(np.clip(
+        np.cos((azi2 - azi1) / 2) ** 2 * np.cos((inc2 - inc1) / 2) ** 2
+        + half_azi * np.cos((inc1 + inc2) / 2) ** 2,
         0.0, 1.0,
     )))
+    return np.where(hav > 0.99, np.pi - left, dogleg)[()]
 
 
 def get_rf(dogleg):
@@ -506,7 +517,9 @@ class MinCurve:
         ``cos(theta/2) -> 0``: against a 50-digit reference on a 100 m leg the
         error grows as ~``1/cos(theta/2)**2`` -- 1e-13 m at 170 deg, 4e-12 m at
         177 deg, 1e-9 m at 179.9 deg. The tangent (Rodrigues ``u``-form) divides
-        by ``sin(theta)`` once, in set-up.
+        by ``sin(theta)`` once, in set-up. A leg that turns back exactly (pi)
+        has no plane: two stations do not say which way it went, and the
+        position it returns has no meaning.
         """
         scalar = np.ndim(md) == 0
         q = np.atleast_1d(np.asarray(md, dtype=float))
