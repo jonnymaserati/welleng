@@ -234,8 +234,8 @@ def _arc_tvd_crossings(u1, u2, alpha, delta_md, dvert):
     """
     a = u1 * np.sin(alpha)
     b = u1 * np.cos(alpha) - u2
-    c = dvert * alpha * np.sin(alpha) / delta_md + b
-    return _sin_cos_roots(a, b, c, alpha)
+    return _sin_cos_roots(
+        a, b, dvert * alpha * np.sin(alpha) / delta_md, alpha)
 
 
 def _arc_inclination_crossings(u1, u2, alpha, cos_target):
@@ -250,34 +250,46 @@ def _arc_inclination_crossings(u1, u2, alpha, cos_target):
     return _sin_cos_roots(
         u2 - np.cos(alpha) * u1,
         np.sin(alpha) * u1,
-        np.sin(alpha) * cos_target,
+        np.sin(alpha) * (cos_target - u1),
         alpha,
     )
 
 
-def _sin_cos_roots(a, b, c, alpha):
+def _sin_cos_roots(a, b, c_less_b, alpha):
     """Roots in ``[0, alpha]`` of ``a sin d + b cos d = c`` (Sawaryn & Thorogood
-    2005, Eq. 1), by the half-angle substitution
-    ``d = 2 atan2(a +/- sqrt(a^2 + b^2 - c^2), b + c)``. Discriminant guarded;
-    returns 0, 1 or 2 roots."""
-    disc = a * a + b * b - c * c
-    if disc < -1e-12:
+    2005, Eq. 1), by the half-angle substitution ``t = tan(d/2)``:
+    ``(b + c) t^2 - 2 a t + (c - b) = 0``. Returns 0, 1 or 2 roots, ascending.
+
+    With ``q = a + sgn(a) sqrt(a^2 + b^2 - c^2)`` the roots are ``q / (b + c)``
+    and ``(c - b) / q``, so neither is the difference of two near-equal
+    numbers; ``c - b`` is the argument because in a nearly straight arc it is
+    lost in the rounding of ``b``. The form ``(a -/+ sqrt) / (b + c)`` is
+    ``0 / 0`` at the end of an arc whose ends have equal inclination. A root
+    beyond an end by 1e-7 of the arc or less is that end."""
+    c_plus_b = 2.0 * b + c_less_b
+    scale = a * a + b * b
+    disc = a * a - c_less_b * c_plus_b
+    if scale == 0.0 or disc < -1e-12 * scale:
         return []
-    disc = max(disc, 0.0)
-    root = disc ** 0.5
+    q = a + np.copysign(max(disc, 0.0) ** 0.5, a)
+    pairs = ((q, c_plus_b), (c_less_b, q))
+    if disc <= 0.0:
+        # one double root: the crest, where a sin d + b cos d is greatest
+        # (least when c is negative)
+        s = np.copysign(1.0, b + c_less_b)
+        pairs = ((s * a, scale ** 0.5 + s * b),)
     out = []
-    for sign in (1.0, -1.0):
-        d = 2.0 * np.arctan2(a + sign * root, b + c)
-        d %= (2 * np.pi)
-        if d > alpha:
-            if abs(d - 2 * np.pi) < 1e-7:
-                d = 0.0
-            else:
-                continue
-        out.append(min(max(d, 0.0), alpha))
-        if root == 0.0:
-            break
-    return out
+    for num, den in pairs:
+        if num == 0.0 and den == 0.0:
+            num = 1.0       # tan(d/2) infinite: d = pi
+        if den < 0.0:       # a small root stays clear of the 2 pi wrap
+            num, den = -num, -den
+        d = float(2.0 * np.arctan2(num, den))
+        if d < 0.0:
+            d = 0.0 if d > -1e-7 * alpha else d + 2.0 * np.pi
+        if d <= alpha * (1.0 + 1e-7):
+            out.append(min(d, float(alpha)))
+    return sorted(out)
 
 
 #: horizontal part of a unit direction below which it is vertical: rounding of
@@ -670,46 +682,54 @@ class MinCurve:
         """
         z = self.poss[:, 2]
         u = np.cos(np.asarray(self.inc, dtype=float))
-        tol_md, tol_ang = 1e-6, 1e-9
-        crossings = []
+        # a station at the target depth is a crossing, whichever leg it ends
+        tol = 1e-9 * max(1.0, float(np.max(np.abs(z))))
+        crossings = [
+            float(md) for md, zi in zip(self.md, z) if abs(zi - tvd) <= tol
+        ]
+        nearest = min(
+            (abs(zi - tvd), float(md)) for md, zi in zip(self.md, z)
+        )
         for i in range(len(self.md) - 1):
             alpha = self.dogleg[i + 1]
             dmd = self.delta_md[i + 1]
             if dmd == 0:
                 continue
-            v1, v2 = z[i], z[i + 1]
-            if np.isnan(alpha) or alpha <= tol_ang:      # straight: linear in MD
-                dv = v2 - v1
-                if abs(dv) <= tol_ang:
-                    if abs(tvd - v1) <= tol_md:
-                        crossings.append(self.md[i])
+            straight = np.isnan(alpha) or alpha <= 1e-9
+            d_tp = None if straight else _horizontal_tangent_delta(
+                u[i], u[i + 1], alpha)
+            ends = [(0.0, z[i]), (1.0, z[i + 1])]
+            if d_tp is not None:
+                md_tp = self.md[i] + d_tp / alpha * dmd
+                z_tp = self.interpolate(md_tp)[2]
+                ends.insert(1, (d_tp / alpha, z_tp))
+                nearest = min(nearest, (abs(z_tp - tvd), float(md_tp)))
+                if abs(z_tp - tvd) <= tol:
+                    crossings.append(float(md_tp))
+            # TVD is monotonic between these ends, so there is one crossing
+            # between two of them on either side of the target, and no other
+            for (fa, za), (fb, zb) in zip(ends[:-1], ends[1:]):
+                if min(abs(za - tvd), abs(zb - tvd)) <= tol or (
+                    (za - tvd) * (zb - tvd) > 0
+                ):
                     continue
-                frac = (tvd - v1) / dv
-                if -1e-9 <= frac <= 1 + 1e-9:
-                    crossings.append(self.md[i] + min(max(frac, 0.0), 1.0) * dmd)
-                continue
-            u1, u2 = u[i], u[i + 1]
-            d_tp = _horizontal_tangent_delta(u1, u2, alpha)
-            breaks = [0.0, alpha] if d_tp is None else [0.0, d_tp, alpha]
-            for da, db in zip(breaks[:-1], breaks[1:]):
-                va = v1 if da == 0.0 else self.interpolate(
-                    self.md[i] + da / alpha * dmd)[2]
-                vb = v2 if db == alpha else self.interpolate(
-                    self.md[i] + db / alpha * dmd)[2]
-                lo, hi = (va, vb) if va <= vb else (vb, va)
-                if not (lo - tol_md <= tvd <= hi + tol_md):
+                chord = fa + (tvd - za) / (zb - za) * (fb - fa)
+                if straight:
+                    crossings.append(float(self.md[i] + chord * dmd))
                     continue
-                for d in _arc_tvd_crossings(u1, u2, alpha, dmd, tvd - v1):
-                    if da - 1e-7 <= d <= db + 1e-7:
-                        crossings.append(
-                            self.md[i] + min(max(d / alpha * dmd, 0.0), dmd))
+                roots = [d / alpha for d in _arc_tvd_crossings(
+                    u[i], u[i + 1], alpha, dmd, tvd - z[i])]
+                inside = [f for f in roots if fa - 1e-7 <= f <= fb + 1e-7]
+                f = min(inside or [chord], key=lambda f: abs(f - chord))
+                crossings.append(float(self.md[i] + min(max(f, fa), fb) * dmd))
+        if not crossings and nearest[0] <= 1e-6:
+            # the target is past the shallowest or deepest point by rounding
+            crossings = [nearest[1]]
         crossings.sort()
-        out, last = [], None
+        out: list = []
         for md in crossings:
-            if last is not None and abs(md - last) <= tol_md:
-                continue
-            out.append(md)
-            last = md
+            if not out or md - out[-1] > 1e-6:
+                out.append(md)
         return np.array(out, dtype=float)
 
 
