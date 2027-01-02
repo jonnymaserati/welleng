@@ -17,7 +17,9 @@ from welleng.kick_tolerance import (
     pressure_at_depth,
 )
 from welleng.kick_tolerance.analytical import _top_for_bottom
-from welleng.kick_tolerance.migration import _as_temp_callable, _resolve_bh_state
+from welleng.kick_tolerance.migration import (
+    G_PSI_PER_PPG_FT as G, _as_temp_callable, _resolve_bh_state,
+)
 
 SH, TD = 6500.0, 10500.0
 KW = dict(bhp_psi=6402.0, rho_mud_ppg=12.0, gas_bh_state=(None, 660.0, None, None))
@@ -36,9 +38,9 @@ UNIFORM = _hole((SH, TD, 0.046))
 
 
 @pytest.mark.parametrize("sections,fp,reference,gauge", [
-    (UNIFORM, FP, 58.284, 58.216),
-    (UNIFORM, WEAK, 44.477, 44.446),
-    (_hole((SH, 7500.0, 0.046), (7500.0, TD, 0.060)), FP, 64.434, 64.355),
+    (UNIFORM, FP, 56.836, 56.769),
+    (UNIFORM, WEAK, 42.936, 42.906),
+    (_hole((SH, 7500.0, 0.046), (7500.0, TD, 0.060)), FP, 62.570, 62.493),
 ])
 def test_exact_mode_matches_the_column_at_absolute_pressure(
         sections, fp, reference, gauge):
@@ -63,20 +65,20 @@ def test_the_bubble_and_the_pressure_profile_agree(mode):
     p_top, p_bot = pressure_at_depth(
         np.array([top, b]), gas_top_tvd=top, gas_bottom_tvd=b, bottom_tvd=TD,
         n_sub=400, **common)
-    weight = (p_bot - p_top) * 0.046 / 0.0521       # ppg.bbl in the column
+    weight = (p_bot - p_top) * 0.046 / G       # ppg.bbl in the column
     assert weight == pytest.approx(influx * gas_bh[3], rel=1e-3)
 
 
 def test_ideal_gas_volume_ratio_is_in_absolute_pressure():
     """Boyle at surface: V_top (P_top + 14.7) = V_bh (P_bh + 14.7)."""
     r = migrate([WellSection(0.0, TD, 0.046, True)], PP, FP, influx_bbl_bh=0.05,
-                ideal_gas=True, n_steps=20, **dict(KW, bhp_psi=0.0521 * 12.0 * TD,
+                ideal_gas=True, n_steps=20, **dict(KW, bhp_psi=G * 12.0 * TD,
                                                  gas_bh_state=(None, 660.0, 1.0, None)))
     s = r.steps[-1]
     assert s.gas_top_tvd == 0.0
     volume = 0.046 * s.gas_length_ft
     assert volume * (s.sicp_psi + 14.7) == pytest.approx(
-        0.05 * (0.0521 * 12.0 * TD + 14.7), rel=1e-3)
+        0.05 * (G * 12.0 * TD + 14.7), rel=1e-3)
 
 
 def test_march_and_breakpoint_solver_agree():

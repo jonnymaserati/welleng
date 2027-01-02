@@ -67,7 +67,9 @@ MARGIN = {"drill": _margin(P_td_drill), "swab": _margin(P_td_swab)}
 # --- Numeric parameter values + credible box --------------------------------
 # Gas properties (fixed parameters for the sign analysis) are computed once by
 # the clean-room Hall-Yarborough backend at the nominal Table-1 scenario.
-from .core import KickInputs, annular_capacity_dpa, resolve_gas_properties
+from .core import (
+    G_PSI_PER_PPG_FT, KickInputs, annular_capacity_dpa, resolve_gas_properties,
+)
 
 _nominal = KickInputs(
     rho_mud=11.9, PP=11.5, kick_intensity=1.1, P_lot=16.0, P_apl=210.0,
@@ -79,7 +81,7 @@ _Z_s, _Z_td, _rho_gas_s = resolve_gas_properties(_nominal)
 PARAMS = {
     Z_s: _Z_s, Z_td: _Z_td, rho_gas_s: _rho_gas_s,
     T_s_R: 212.0 + 460.0, T_td_R: 302.0 + 460.0,
-    g: 0.0521, P_atm: 14.7, V_req: 25.0,
+    g: G_PSI_PER_PPG_FT, P_atm: 14.7, V_req: 25.0,
 }
 
 # Credible ranges (lo, hi) for each operational variable.

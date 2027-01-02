@@ -14,7 +14,7 @@ at shoe), gas 2.0 ppg at BHP. Textbook single-bubble Boyle -> 56.06 bbl.
 import pytest
 
 from welleng.kick_tolerance.core import KickInputs, drill_kick
-from welleng.kick_tolerance.migration import WellSection
+from welleng.kick_tolerance.migration import G_PSI_PER_PPG_FT, WellSection
 from welleng.kick_tolerance.analytical import analytical_kick_tolerance
 
 CAP = (8.5 ** 2 - 5.0 ** 2) / 1029.4
@@ -32,13 +32,18 @@ def _kw():
 
 
 def test_analytical_ideal_matches_textbook_boyle():
+    # the hand calculation weighs columns with 0.052 psi/ft per ppg: the same
+    # gradients here are densities larger by 0.052 / 0.0519481
+    k = 0.052 / G_PSI_PER_PPG_FT
+    kw = dict(_kw(), rho_mud_ppg=10.0 * k, gas_bh_state=(5400.0, 560.0, None, 2.0 * k))
     a = analytical_kick_tolerance(
-        _sections(), ([0, 10000], [9.0, 9.0]), ([0, 10000], [12.8846153846] * 2),
-        gas_model="ideal", gas_density_mode="exact", check_depths=[6000.0], **_kw())
-    # textbook single-bubble ideal Boyle for this case = 56.06 bbl; welleng's
-    # column-integrated ideal result agrees to <1% (the residual is the field
-    # constant g and single-pressure-vs-integrated column).
-    assert a.max_influx_bbl == pytest.approx(56.06, rel=0.01)
+        _sections(), ([0, 10000], [9.0 * k] * 2), ([0, 10000], [12.8846153846 * k] * 2),
+        gas_model="ideal", gas_density_mode="exact", check_depths=[6000.0], **kw)
+    # the column integrated from the shoe (4020 psi) down to the mud line,
+    # density proportional to absolute pressure: scipy solve_ivp, rtol 1e-11
+    assert a.max_influx_bbl == pytest.approx(55.085596, abs=1e-5)
+    # the hand calculation takes one pressure for the whole bubble
+    assert a.max_influx_bbl == pytest.approx(56.06, rel=0.02)
 
 
 def test_ideal_differs_from_real_by_the_z_factor():

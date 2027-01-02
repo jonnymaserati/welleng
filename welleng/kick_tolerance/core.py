@@ -59,7 +59,7 @@ Units
 -----
 Depths ft; densities ppg; pressures psi; temperatures input in degF and
 converted to absolute degR internally; annular capacity ``V_dpa`` in bbl/ft so
-that capacities come out in bbl. Gravitational constant g = 0.0521
+that capacities come out in bbl. Gravitational constant g = 0.0519481
 psi.ppg^-1.ft^-1 (oilfield units); atmospheric pressure P_atm = 14.7 psi.
 
 Note (from the derivation): the gas density at TD, rho_gas_td, appears in NO
@@ -88,7 +88,7 @@ from .gas_z import (
 # alongside migration.py's: two definitions of one physical constant, agreeing by
 # coincidence of maintenance, with nothing that would fail if one moved. Re-exported
 # below so `from welleng.kick_tolerance.core import G_PSI_PER_PPG_FT` still resolves.
-from .migration import G_PSI_PER_PPG_FT, P_ATM_PSI, ppg_to_gradient
+from .migration import G_PSI_PER_PPG_FT, P_ATM_PSI, ppg_to_gradient  # noqa: F401
 
 # --- Constants (public, oilfield units) -------------------------------------
 # G_PSI_PER_PPG_FT is imported from .migration above -- ONE definition, not two.
@@ -145,19 +145,33 @@ MODEL_REVISIONS = {
     "bubble-state": "influx gas at the BUBBLE's own state: mud beneath the "
                     "bubble sets its bottom pressure, mass-weighted mean density "
                     "over the column, temperature bracketed by the mud "
-                    "interfaces (default from welleng 0.27.0)",
+                    "interfaces (default in welleng 0.27.0 to 0.31.3)",
+    # The same model with columns weighed at standard gravity. The three above
+    # use the 0.0521 psi/ft/ppg of SPE-208788-PA, 0.29% heavy.
+    "standard-gravity": "bubble-state, with 0.0519481 psi/ft per ppg (exact from "
+                        "standard gravity) for 0.0521 (default from welleng "
+                        "0.31.4)",
 }
-DEFAULT_MODEL_REVISION = "bubble-state"
+DEFAULT_MODEL_REVISION = "standard-gravity"
 
 #: Revisions that evaluate the influx at the BUBBLE's own state rather than at a
 #: whole-open-hole gas-gradient pressure. ``spe-208788`` and ``column-mean-2026``
 #: are frozen on the old basis and deliberately absent.
-_BUBBLE_STATE = frozenset({"bubble-state"})
+_BUBBLE_STATE = frozenset({"bubble-state", "standard-gravity"})
+
+#: The constant of SPE-208788-PA, kept by the revisions published with it.
+_G_SPE_208788 = 0.0521
 
 
-def ppg_to_psi(rho_ppg: float, depth_ft: float) -> float:
+def _g_of(inp: "KickInputs") -> float:
+    """ppg -> psi/ft constant of the revision ``inp`` names."""
+    return (G_PSI_PER_PPG_FT if inp.model_revision == "standard-gravity"
+            else _G_SPE_208788)
+
+
+def ppg_to_psi(rho_ppg: float, depth_ft: float, g: Optional[float] = None) -> float:
     """Hydrostatic / gradient pressure: g * rho * depth  [psi]."""
-    return G_PSI_PER_PPG_FT * rho_ppg * depth_ft
+    return (G_PSI_PER_PPG_FT if g is None else g) * rho_ppg * depth_ft
 
 
 def fahrenheit_to_rankine(t_degf: float) -> float:
@@ -375,8 +389,8 @@ class KickResult:
     #                            Unlike the kick tolerance itself, MAASP does NOT
     #                            divide out the gravitational constant: it is a
     #                            difference of two large pressures, so a source
-    #                            quoting g = 0.052 differs from welleng's 0.0521 by
-    #                            ~0.7% on a typical shoe.
+    #                            quoting g = 0.0521 differs from welleng's
+    #                            0.0519481 by 0.3%.
     rho_influx_gradient_psi_per_ft: float = float("nan")
     #                            The influx density `rho_influx` expressed as a
     #                            pressure GRADIENT [psi/ft], using this engine's
@@ -404,8 +418,8 @@ def scenario_P_td(inp: KickInputs) -> float:
     ``swab_kick``. (Sharing this pressure with swab leaked kick_intensity into
     the swab number, anti-conservatively -- Nassab SPE-202426-PA Eqs 8-9.)
     """
-    P_pp_psi = ppg_to_psi(inp.PP + inp.kick_intensity, inp.D_td)
-    return max(P_pp_psi, ppg_to_psi(inp.rho_mud, inp.D_td))
+    P_pp_psi = ppg_to_psi(inp.PP + inp.kick_intensity, inp.D_td, _g_of(inp))
+    return max(P_pp_psi, ppg_to_psi(inp.rho_mud, inp.D_td, _g_of(inp)))
 
 
 def _shoe_gas_pressure(inp: KickInputs, P_td: float) -> float:
@@ -425,7 +439,7 @@ def _shoe_gas_pressure(inp: KickInputs, P_td: float) -> float:
         p_mean = 0.5 * (P_td + P_shoe)
         z_mean = 1.0 if inp.ideal_gas else hall_yarborough_z(p_mean, t_mean)
         rho_mean = gas_density_ppg(p_mean, t_mean, z_mean)
-        P_new = P_td - G_PSI_PER_PPG_FT * rho_mean * interval
+        P_new = P_td - _g_of(inp) * rho_mean * interval
         if abs(P_new - P_shoe) < 1e-6:
             P_shoe = P_new
             break
@@ -494,8 +508,8 @@ def _bubble_state(inp: KickInputs, P_td: float, n: int = 256):
 
 
 def _bubble_state_impl(inp: KickInputs, P_td: float, n: int):
-    g = G_PSI_PER_PPG_FT
-    P_top = ppg_to_psi(inp.P_lot, inp.D_lot) - inp.P_apl + P_ATM_PSI
+    g = _g_of(inp)
+    P_top = ppg_to_psi(inp.P_lot, inp.D_lot, _g_of(inp)) - inp.P_apl + P_ATM_PSI
     interval = inp.D_td - inp.D_lot
     B = constant_B(inp)
     # ideal_gas is ISOTHERMAL by contract -- one temperature in the calculation.
@@ -625,17 +639,19 @@ def _influx_temperature(inp: KickInputs, P_td: float) -> tuple[float, float]:
         inp.T_s, inp.T_td, inp.D_lot, inp.D_td, inp.rho_mud, inp.P_lot,
         inp.P_apl, P_td,
         None if inp.fluid is None else tuple(sorted(inp.fluid.items())),
+        inp.model_revision,
     )
 
 
 @lru_cache(maxsize=8192)
 def _influx_temperature_impl(T_s, T_td, D_lot, D_td, rho_mud, P_lot, P_apl,
-                             P_td, fluid_key):
+                             P_td, fluid_key, model_revision):
     """Fixed point behind :func:`_influx_temperature` (scalars only, cacheable)."""
     fluid = None if fluid_key is None else dict(fluid_key)
     inp = KickInputs(
         rho_mud=rho_mud, PP=0.0, kick_intensity=0.0, P_lot=P_lot, P_apl=P_apl,
         D_td=D_td, D_lot=D_lot, T_s=T_s, T_td=T_td, V_dpa=1.0, fluid=fluid,
+        model_revision=model_revision,
     )
     interval = D_td - D_lot
     grad = (T_td - T_s) / interval                     # degF/ft
@@ -649,7 +665,7 @@ def _influx_temperature_impl(T_s, T_td, D_lot, D_td, rho_mud, P_lot, P_apl,
         deficit = rho_mud - rho
         if deficit <= 0.0:
             break                                      # no buoyant column
-        H_new = (B - P_td) / (G_PSI_PER_PPG_FT * deficit)
+        H_new = (B - P_td) / (_g_of(inp) * deficit)
         H_new = min(max(H_new, 0.0), interval)         # the column is IN the
         #                                                open hole (A-2's
         #                                                simplification (1))
@@ -791,7 +807,7 @@ def constant_A(inp: KickInputs, P_td: Optional[float] = None) -> float:
         T_td_r = T_bar if inp.ideal_gas else fahrenheit_to_rankine(inp.T_td)
         rho_td = _influx_density(inp, P_td + P_ATM_PSI, T_td_r)
         A = (inp.V_dpa * rho_bar * (P_td + P_ATM_PSI)
-             / (G_PSI_PER_PPG_FT * deficit * rho_td))
+             / (_g_of(inp) * deficit * rho_td))
         return A / cos(radians(inp.inc_shoe))
     # INJECTED gas properties fall through to the A-5 algebraic form on purpose.
     # Injection is the PAPER-REPRODUCTION path (project-owner rule: when we
@@ -802,14 +818,14 @@ def constant_A(inp: KickInputs, P_td: Optional[float] = None) -> float:
     # expansion at all, which is not that paper's model. So a caller supplying gas
     # properties gets the algebra those properties belong to.
     Z_s, Z_td, rho_gas_s = resolve_gas_properties(inp, P_td)
-    P_lot_psi = ppg_to_psi(inp.P_lot, inp.D_lot)
+    P_lot_psi = ppg_to_psi(inp.P_lot, inp.D_lot, _g_of(inp))
     # SAME influx temperature the Z_s / rho_gas_s above were evaluated at --
     # this and resolve_gas_properties must never disagree on the station.
     T_s_r, _ = _influx_temperature(inp, P_td)
     # Ideal-gas reference mode is isothermal: the T_td/T_s expansion ratio -> 1.
     T_td_r = T_s_r if inp.ideal_gas else fahrenheit_to_rankine(inp.T_td)
     num = (P_lot_psi - inp.P_apl) * T_td_r * Z_td * inp.V_dpa
-    den = G_PSI_PER_PPG_FT * T_s_r * Z_s * (inp.rho_mud - rho_gas_s)
+    den = _g_of(inp) * T_s_r * Z_s * (inp.rho_mud - rho_gas_s)
     return (num / den) / cos(radians(inp.inc_shoe))
 
 
@@ -818,13 +834,13 @@ def constant_B(inp: KickInputs) -> float:
 
     (the maximum pore pressure at which the tolerable influx is zero).
     """
-    P_lot_psi = ppg_to_psi(inp.P_lot, inp.D_lot)
-    return P_lot_psi - inp.P_apl + G_PSI_PER_PPG_FT * inp.rho_mud * (inp.D_td - inp.D_lot)
+    P_lot_psi = ppg_to_psi(inp.P_lot, inp.D_lot, _g_of(inp))
+    return P_lot_psi - inp.P_apl + _g_of(inp) * inp.rho_mud * (inp.D_td - inp.D_lot)
 
 
 def P_td_from_A1(inp: KickInputs, P_pp_psi: float) -> float:
     """A-1:  P_td = max{P_pp, D_td * g * rho_mud}   [psi]."""
-    return max(P_pp_psi, ppg_to_psi(inp.rho_mud, inp.D_td))
+    return max(P_pp_psi, ppg_to_psi(inp.rho_mud, inp.D_td, _g_of(inp)))
 
 
 def influx_volume_A7(A: float, B: float, P_td: float) -> float:
@@ -884,14 +900,14 @@ def influx_column(
     T_r, _ = _influx_temperature(inp, P_td)
     _, _, rho_influx = resolve_gas_properties(inp, P_td)
     deficit = inp.rho_mud - rho_influx
-    H = ((constant_B(inp) - P_td) / (G_PSI_PER_PPG_FT * deficit)
+    H = ((constant_B(inp) - P_td) / (_g_of(inp) * deficit)
          if deficit > 0.0 else 0.0)
     return T_r - RANKINE_OFFSET, H, rho_influx
 
 
-def _psi_to_ppg(p_psi: float, depth_ft: float) -> float:
+def _psi_to_ppg(p_psi: float, depth_ft: float, g: float) -> float:
     """Inverse gradient: pressure -> equivalent mud weight [ppg] at depth."""
-    return p_psi / (G_PSI_PER_PPG_FT * depth_ft)
+    return p_psi / (g * depth_ft)
 
 
 # --- The two first-class cases ----------------------------------------------
@@ -938,7 +954,7 @@ def drill_kick(inp: KickInputs) -> KickResult:
     inp = _with_resolved_temperature(inp)
     A = constant_A(inp)
     B = constant_B(inp)
-    P_pp_psi = ppg_to_psi(inp.PP + inp.kick_intensity, inp.D_td)
+    P_pp_psi = ppg_to_psi(inp.PP + inp.kick_intensity, inp.D_td, _g_of(inp))
     P_td = P_td_from_A1(inp, P_pp_psi)
     T_influx, H_gas, rho_influx = influx_column(inp, P_td)
     capacity = influx_volume_A7(A, B, P_td)
@@ -953,7 +969,7 @@ def drill_kick(inp: KickInputs) -> KickResult:
         threshold=inp.kt_threshold,
         margin=margin,
         passed=margin >= 0.0,
-        pp_at_threshold=_psi_to_ppg(P_td_thresh, inp.D_td),
+        pp_at_threshold=_psi_to_ppg(P_td_thresh, inp.D_td, _g_of(inp)),
         model_revision=inp.model_revision,
         T_influx=None if _t_omitted else T_influx,   # don't report the cancelling placeholder
         rho_influx=rho_influx,
@@ -961,11 +977,12 @@ def drill_kick(inp: KickInputs) -> KickResult:
         # bool(), not the numpy scalar these comparisons produce -- a np.bool_
         # fails `is True` and can trip a JSON serialiser downstream.
         rho_influx_gradient_psi_per_ft=(
-            float(ppg_to_gradient(rho_influx)) if rho_influx is not None
+            float(_g_of(inp) * rho_influx) if rho_influx is not None
             else float("nan")
         ),
         maasp_psi=float(
-            ppg_to_psi(inp.P_lot, inp.D_lot) - ppg_to_psi(inp.rho_mud, inp.D_lot)
+            ppg_to_psi(inp.P_lot, inp.D_lot, _g_of(inp))
+            - ppg_to_psi(inp.rho_mud, inp.D_lot, _g_of(inp))
         ),
         bubble_length_limited=bool(
             H_gas is not None and abs(H_gas - (inp.D_td - inp.D_lot)) < 1e-6
@@ -1011,7 +1028,7 @@ def swab_kick(inp: KickInputs) -> KickResult:
             "dropped the way a circulated drilling kick can. Temperature is optional "
             "only for drill_kick (with an influx density)."
         )
-    P_td = ppg_to_psi(inp.rho_mud, inp.D_td)  # A-8 substitution
+    P_td = ppg_to_psi(inp.rho_mud, inp.D_td, _g_of(inp))  # A-8 substitution
     A = constant_A(inp, P_td)                 # station gas at the swab P_td (no KI leak)
     B = constant_B(inp)
     T_influx, H_gas, rho_influx = influx_column(inp, P_td)
@@ -1027,7 +1044,7 @@ def swab_kick(inp: KickInputs) -> KickResult:
         threshold=inp.kt_threshold,
         margin=margin,
         passed=margin >= 0.0,
-        pp_at_threshold=_psi_to_ppg(P_td_thresh, inp.D_td),
+        pp_at_threshold=_psi_to_ppg(P_td_thresh, inp.D_td, _g_of(inp)),
         model_revision=inp.model_revision,
         T_influx=T_influx,
         rho_influx=rho_influx,
@@ -1035,11 +1052,12 @@ def swab_kick(inp: KickInputs) -> KickResult:
         # bool(), not the numpy scalar these comparisons produce -- a np.bool_
         # fails `is True` and can trip a JSON serialiser downstream.
         rho_influx_gradient_psi_per_ft=(
-            float(ppg_to_gradient(rho_influx)) if rho_influx is not None
+            float(_g_of(inp) * rho_influx) if rho_influx is not None
             else float("nan")
         ),
         maasp_psi=float(
-            ppg_to_psi(inp.P_lot, inp.D_lot) - ppg_to_psi(inp.rho_mud, inp.D_lot)
+            ppg_to_psi(inp.P_lot, inp.D_lot, _g_of(inp))
+            - ppg_to_psi(inp.rho_mud, inp.D_lot, _g_of(inp))
         ),
         bubble_length_limited=bool(
             H_gas is not None and abs(H_gas - (inp.D_td - inp.D_lot)) < 1e-6
