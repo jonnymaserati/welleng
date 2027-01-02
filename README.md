@@ -10,8 +10,8 @@
 [![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.20968887-blue)](https://doi.org/10.5281/zenodo.20968887)
 
 > **This repository is in maintenance mode.** Defects are still fixed here. New
-> functionality is offered through the [welleng API](https://api.welleng.org), where the
-> code has been rewritten to be easier to maintain, faster and more scalable.
+> functionality is offered through version 2 of the [welleng API](https://api.welleng.org),
+> where the code has been rewritten to be easier to maintain, faster and more scalable.
 
 [welleng] is a collection of tools for Wells/Drilling Engineers, with a focus on well trajectory design and analysis.
 
@@ -119,7 +119,7 @@ cov = survey.err.errors.cov_NEVs       # NEV covariance per station
 > **Analytic curve-hold-curve solver (welleng 0.14.0).** The `Connector`'s CLC
 > point-to-target case is now solved in closed form (Sawaryn 2021, SPE-204111-PA)
 > rather than iteratively: `solve_clc` returns every path to the target and the
-> shortest one (about 1 to 4 ms a pair), and `max_radius` the largest radius that
+> shortest one (about 1 to 5 ms a pair), and `max_radius` the largest radius that
 > still reaches it.
 > **Breaking:** infeasible targets now raise rather than silently tightening below
 > the design DLS; opt-in `on_infeasible='max_radius'` returns the gentlest feasible
@@ -127,6 +127,11 @@ cov = survey.err.errors.cov_NEVs       # NEV covariance per station
 > [doi:10.5281/zenodo.21130978](https://doi.org/10.5281/zenodo.21130978).
 
 ### New in 0.31
+
+> **If you use `Connector` or `solve_clc`, update to 0.31.4.** Where two directions are to be
+> joined over a leg that is short against the turn radius, earlier versions could miss the
+> short path and return one with a full loop, or raise an error. On made-up legs of 30 to 100 m
+> that turn at 1 degree per 30 m, 0.31.3 did so on 246 of 600.
 
 > **If you use `IscwsaClearance` or `MahalanobisClearance`, update to 0.31.3.** Earlier
 > versions could miss a place where two wells cross between survey stations, and report a
@@ -298,17 +303,14 @@ welleng is fuelled by copious amounts of coffee, so if you wish to supercharge d
 
 <a href="https://www.buymeacoffee.com/jonnymaserati" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/v2/arial-yellow.png" alt="Buy Me A Coffee" width="217px" ></a>
 
-## Cloud API
+## welleng API
 
-A hosted API for 3D well path planning is available at
-[welleng.org](https://api.welleng.org/api/docs). Solve CLC (curve-line-curve)
-paths via simple REST calls — no local install, no GPU required.
-
-- Batch solving (up to 100K pairs)
-- GPU-accelerated
-- Free tier available
-
-See the [interactive docs](https://api.welleng.org/api/docs) to try it out.
+New functionality is offered through version 2 of the [welleng API](https://api.welleng.org):
+well engineering calculations over HTTP or MCP, with no local install. It covers well paths
+and separation, pore and fracture pressure, kick tolerance, torque and drag, hydraulics and
+cementing, casing loads, and plug and abandonment. It needs a key: there is a free trial, and
+some calculations need a paid plan. The service is in beta, so check results before you rely
+on them; see its [changelog](https://api.welleng.org/v2/changelog).
 
 ## Documentation
 
