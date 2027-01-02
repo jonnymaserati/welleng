@@ -829,17 +829,15 @@ def _path_gap(h, beta, s1, s2, t1, t4, dp, R1, R2):
     return gap, T1, T2
 
 
-def _close_paths(h, beta, s1, s2, t1, t4, dp, R1, R2, iters=20):
+def _close_paths(h, beta, s1, s2, t1, t4, dp, R1, R2, iters=12):
     """Newton on the hold direction and length until the path ends at the
     target. Three equations, three unknowns (two for the direction)."""
     scale = np.linalg.norm(dp) + R1 + R2
     gap, T1, T2 = _path_gap(h, beta, s1, s2, t1, t4, dp, R1, R2)
     size = _length(gap)
     eye = np.eye(3)
-    for n_iter in range(iters):
-        if n_iter == 10:                        # a seed of no path is dropped
-            size[size > 1e-3 * scale] = np.inf
-        todo = np.nonzero(np.isfinite(size) & (size > 1e-15 * scale))[0]
+    for _ in range(iters):
+        todo = np.nonzero(np.isfinite(size) & (size > 1e-13 * scale))[0]
         if not len(todo):
             break
         hh, T1t, T2t = h[todo], T1[todo], T2[todo]
@@ -870,10 +868,20 @@ def _close_paths(h, beta, s1, s2, t1, t4, dp, R1, R2, iters=20):
         step *= np.minimum(1.0, 0.2 / np.maximum(big, 1e-300))[:, None]
         moved = np.zeros(len(todo), bool)
         cut = np.ones(len(todo))
-        for _ in range(6):                      # shorten a step that overshoots
+        for attempt in range(7):                # shorten a step that overshoots
             rest = ~moved & ok
             if not rest.any():
                 break
+            if attempt == 6:
+                # where paths meet, one direction does not change the end of the
+                # path: leave it out of the step
+                rest &= size[todo] < 1e-4 * scale
+                if not rest.any():
+                    break
+                step[rest] = np.einsum(
+                    'nij,nj->ni', np.linalg.pinv(M[rest], rcond=1e-4),
+                    -gap[todo[rest]])
+                cut[rest] = 1.0
             i, st, c = todo[rest], step[rest], cut[rest]
             h_new = (h[i] + (c*st[:, 0])[:, None]*e[rest]
                      + (c*st[:, 1])[:, None]*g[rest])
@@ -972,7 +980,9 @@ def _solve_paths(p1, t1, p4, t4, R1, R2):
         s1, s2 = np.copysign(1.0, T1), np.copysign(1.0, T2)
         with np.errstate(all='ignore'):
             gap = _length(_path_gap(h, b, s1, s2, t1, t4, dp, R1, R2)[0])
-            near = (size > 0) & (gap < 0.05 * scale)
+            # the start of a path is within 1e-4 of closing; the others, from
+            # pairs of turns that do not belong together, lead nowhere
+            near = (size > 0) & (gap < 1e-3 * scale)
             h, b, s1, s2 = h[near], b[near], s1[near], s2[near]
             # many seeds of one path are alike: one of them is enough
             _, one = np.unique(
